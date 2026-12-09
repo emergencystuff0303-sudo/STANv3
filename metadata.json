@@ -1,0 +1,6 @@
+{
+  "name": "SC-07 Deep Space Cruiser",
+  "description": "Walkable PS1-era 3D first-person personal spaceship built in Three.js.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

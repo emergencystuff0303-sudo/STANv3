@@ -1,0 +1,3357 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SC-07 Deep Space Cruiser</title>
+    <meta name="description" content="Walkable PS1-era 3D first-person personal spaceship built in Three.js." />
+    <meta property="og:title" content="SC-07 Deep Space Cruiser" />
+    <meta property="og:description" content="Walkable PS1-era 3D first-person personal spaceship built in Three.js." />
+    <meta property="og:type" content="website" />
+    <style>
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #090a12;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+        color: #e8e2d5;
+        user-select: none;
+      }
+      #viewport {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+      }
+      #viewport canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        image-rendering: pixelated;
+        image-rendering: crisp-edges;
+      }
+      #hud {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        z-index: 10;
+        transition: opacity 150ms ease;
+      }
+      #hud.hidden {
+        opacity: 0;
+      }
+      .hud-top {
+        position: fixed;
+        top: 14px;
+        left: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        text-shadow: 1px 1px 0 #000, -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000;
+      }
+      .hud-title {
+        font-size: 13px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        color: #f3ead8;
+      }
+      .hud-meta {
+        font-size: 11px;
+        color: #c7bfb0;
+        letter-spacing: 0.04em;
+      }
+      .hud-crosshair {
+        position: fixed;
+        left: 50%;
+        top: 50%;
+        width: 6px;
+        height: 6px;
+        margin-left: -3px;
+        margin-top: -3px;
+        border: 1px solid rgba(243, 234, 216, 0.78);
+        background: rgba(20, 20, 24, 0.45);
+      }
+      .hud-prompt {
+        position: fixed;
+        left: 50%;
+        top: calc(50% + 20px);
+        transform: translateX(-50%);
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.05em;
+        color: #ffd180;
+        background: rgba(12, 14, 20, 0.78);
+        border: 1px solid rgba(255, 209, 128, 0.45);
+        padding: 4px 10px;
+        display: none;
+      }
+      .hud-prompt.visible {
+        display: block;
+      }
+      .hud-lock-hint {
+        position: fixed;
+        left: 50%;
+        bottom: 44px;
+        transform: translateX(-50%);
+        font-size: 11px;
+        letter-spacing: 0.05em;
+        color: #f3ead8;
+        background: rgba(12, 14, 20, 0.76);
+        border: 1px solid rgba(243, 234, 216, 0.3);
+        padding: 5px 12px;
+      }
+      .hud-controls {
+        position: fixed;
+        left: 50%;
+        bottom: 12px;
+        transform: translateX(-50%);
+        font-size: 11px;
+        color: #b8b0a2;
+        white-space: nowrap;
+        text-shadow: 1px 1px 0 #000;
+      }
+      .hud-toast {
+        position: fixed;
+        top: 14px;
+        right: 16px;
+        font-size: 11px;
+        color: #f3ead8;
+        background: rgba(12, 14, 20, 0.85);
+        border: 1px solid rgba(243, 234, 216, 0.3);
+        padding: 5px 10px;
+        opacity: 0;
+        transition: opacity 150ms ease;
+      }
+      .hud-toast.visible {
+        opacity: 1;
+      }
+    </style>
+  </head>
+  <body data-state="playing" data-camera="first-person" data-outside="space">
+    <div id="viewport" data-testid="ship-viewport"></div>
+
+    <div id="hud">
+      <div class="hud-top">
+        <div class="hud-title">SC-07 CRUISER</div>
+        <div class="hud-meta" id="hud-mode">FIRST-PERSON · SPACE · LIGHTS ON · JITTER OFF</div>
+      </div>
+      <div class="hud-crosshair" id="hud-crosshair"></div>
+      <div class="hud-prompt" id="hud-prompt">[E] Open Cockpit Door</div>
+      <div class="hud-lock-hint" id="hud-lock-hint">Click viewport for mouse look (or drag / arrow keys)</div>
+      <div class="hud-controls">
+        WASD Move · Shift Run · E Interact · O Space/Planet · L Lights · J Jitter · Tab Exterior · F9 Audit · F10 Ortho · H HUD
+      </div>
+      <div class="hud-toast" id="hud-toast"></div>
+    </div>
+
+    <script type="module" id="app-script">
+      import * as THREE from 'https://esm.sh/three@0.170.0';
+      import { OrbitControls } from 'https://esm.sh/three@0.170.0/examples/jsm/controls/OrbitControls.js';
+      import { RoomEnvironment } from 'https://esm.sh/three@0.170.0/examples/jsm/environments/RoomEnvironment.js';
+
+      // =========================================================================
+      // 1. SPEC — Master Coordinates, Dimensions, Render Constants & Fit Check
+      // =========================================================================
+      const SPEC = {
+        // PS1 Render & Post-process Constants
+        INTERNAL_W: 800,
+        INTERNAL_H: 450,
+        DITHER_STRENGTH: 0.40,
+        QUANT_BITS: 6,
+        GAMMA_LIFT: 0.86,
+        EXPOSURE_LIFT: 1.24,
+        DARK_LIFT: 0.032,
+        FOG_SPACE_COLOR: 0x090a12,
+        FOG_PLANET_COLOR: 0x7a4228,
+        ORTHO_BG_COLOR: 0xebe8df,
+
+        // Ship Coordinate Frame (meters: +X right, +Y up, +Z nose->tail)
+        SHIP_LENGTH: 26.0,
+        FLOOR_Y: 0.9,
+        WALL_THICKNESS_MIN: 0.30,
+        PLAYER_RADIUS: 0.36,
+        PLAYER_EYE_HEIGHT: 1.65,
+        PLAYER_WALK_SPEED: 3.1,
+        PLAYER_RUN_SPEED: 5.2,
+        INTERACT_DIST: 2.2,
+
+        // Raw Outer Hull Stations (width x height along z)
+        HULL_STATIONS_RAW: [
+          { z: 0.0,  w: 0.2, h: 0.2 },
+          { z: 2.0,  w: 1.1, h: 0.9 },
+          { z: 4.0,  w: 2.4, h: 1.9 },
+          { z: 6.0,  w: 3.5, h: 2.8 },
+          { z: 8.0,  w: 4.3, h: 3.5 },
+          { z: 10.0, w: 5.0, h: 4.0 },
+          { z: 12.0, w: 5.0, h: 4.0 },
+          { z: 14.0, w: 5.0, h: 4.0 },
+          { z: 16.0, w: 5.0, h: 4.0 },
+          { z: 18.0, w: 5.0, h: 4.0 },
+          { z: 20.0, w: 5.0, h: 4.0 },
+          { z: 22.0, w: 4.6, h: 3.7 },
+          { z: 24.0, w: 4.0, h: 3.2 },
+          { z: 26.0, w: 3.6, h: 2.9 },
+        ],
+
+        // Interior Clear Zones
+        ZONES: {
+          COCKPIT: {
+            name: 'COCKPIT',
+            zMin: 2.8,
+            zMax: 8.0,
+            widthStart: 2.6,
+            widthEnd: 3.2,
+            yFloor: 0.9,
+            height: 2.3,
+            pilotSeatZ: 5.0,
+          },
+          COCKPIT_DOOR: {
+            z: 8.0,
+            thickness: 0.30,
+            width: 1.0,
+            height: 2.0,
+          },
+          MAIN_ROOM: {
+            name: 'MAIN_ROOM',
+            zMin: 8.3,
+            zMax: 21.0,
+            widthStart: 3.8,
+            widthEnd: 3.8,
+            yFloor: 0.9,
+            height: 2.7,
+            hatchZ: 13.0,
+          },
+          RAMP_AREA: {
+            name: 'RAMP_AREA',
+            zMin: 21.0,
+            zMax: 25.3,
+            widthStart: 3.4,
+            widthEnd: 2.2,
+            yFloor: 0.9,
+            height: 2.4,
+            openingZ: 26.0,
+            openingW: 2.2,
+            openingH: 2.4,
+          },
+        },
+
+        // Window Specifications (shared by INTERIOR_SHELLS, WINDOWS, and HULL)
+        WINDOWS: [
+          { id: 'porthole_L_fwd', room: 'MAIN_ROOM', side: 'left',  shape: 'round',  z: 10.3, y: 2.28, width: 0.70, height: 0.70 },
+          { id: 'porthole_L_aft', room: 'MAIN_ROOM', side: 'left',  shape: 'round',  z: 13.2, y: 2.28, width: 0.70, height: 0.70 },
+          { id: 'porthole_R_fwd', room: 'MAIN_ROOM', side: 'right', shape: 'round',  z: 13.2, y: 2.28, width: 0.70, height: 0.70 },
+          { id: 'porthole_R_aft', room: 'MAIN_ROOM', side: 'right', shape: 'round',  z: 17.8, y: 2.28, width: 0.70, height: 0.70 },
+          { id: 'cockpit_L_side', room: 'COCKPIT',   side: 'left',  shape: 'angled', z: 5.35, y: 2.08, width: 1.50, height: 0.74 },
+          { id: 'cockpit_R_side', room: 'COCKPIT',   side: 'right', shape: 'angled', z: 5.35, y: 2.08, width: 1.50, height: 0.74 },
+        ],
+
+        CANOPY: {
+          zMin: 3.15,
+          zMax: 7.75,
+          halfWidthMax: 1.05,
+        },
+      };
+
+      function smoothstep(t) {
+        const c = Math.max(0, Math.min(1, t));
+        return c * c * (3 - 2 * c);
+      }
+
+      function lerp(a, b, t) {
+        return a + (b - a) * t;
+      }
+
+      function hullCenterY(z) {
+        if (z <= 10.0) {
+          return lerp(1.92, 2.28, smoothstep(z / 10.0));
+        }
+        if (z >= 20.0) {
+          return lerp(2.28, 2.12, smoothstep((z - 20.0) / 6.0));
+        }
+        return 2.28;
+      }
+
+      function sampleHullStation(z, stations) {
+        const clampedZ = Math.max(stations[0].z, Math.min(stations[stations.length - 1].z, z));
+        let idx = 0;
+        for (let i = 0; i < stations.length - 1; i++) {
+          if (clampedZ >= stations[i].z && clampedZ <= stations[i + 1].z) {
+            idx = i;
+            break;
+          }
+        }
+        const s0 = stations[idx];
+        const s1 = stations[Math.min(idx + 1, stations.length - 1)];
+        const span = Math.max(1e-5, s1.z - s0.z);
+        const t = (clampedZ - s0.z) / span;
+        // Smoothstep between adjacent stations preserves the flat cabin plateau 10..20
+        const st = smoothstep(t);
+        return {
+          w: lerp(s0.w, s1.w, st),
+          h: lerp(s0.h, s1.h, st),
+          cy: hullCenterY(clampedZ),
+        };
+      }
+
+      function hullSurfacePoint(z, theta, stations) {
+        const st = sampleHullStation(z, stations);
+        const a = st.w * 0.5;
+        const b = st.h * 0.5;
+        const sinT = Math.sin(theta);
+        const cosT = Math.cos(theta);
+        // Rounded superellipse flatter on bottom than top, with subtle side chine
+        const p = cosT < 0 ? 4.8 : 4.4;
+        const exp = 2.0 / p;
+        let xNorm = Math.sign(sinT) * Math.pow(Math.abs(sinT), exp);
+        const yNorm = Math.sign(cosT) * Math.pow(Math.abs(cosT), exp);
+        const chine = 0.045 * Math.exp(-Math.pow((yNorm + 0.14) / 0.18, 2));
+        xNorm *= 1.0 + chine;
+        return {
+          x: a * xNorm,
+          y: st.cy + b * yNorm,
+          z,
+        };
+      }
+
+      function isPointInsideHull(x, y, z, stations, margin = 0) {
+        const st = sampleHullStation(z, stations);
+        const a = Math.max(0.05, st.w * 0.5 - margin);
+        const b = Math.max(0.05, st.h * 0.5 - margin);
+        const dy = y - st.cy;
+        const p = dy < 0 ? 4.8 : 4.4;
+        const yNorm = Math.max(-1, Math.min(1, dy / b));
+        const chine = 0.045 * Math.exp(-Math.pow((yNorm + 0.14) / 0.18, 2));
+        const aEff = a * (1.0 + chine);
+        const val = Math.pow(Math.abs(x) / aEff, p) + Math.pow(Math.abs(dy) / b, p);
+        return val <= 1.0;
+      }
+
+      function zoneHalfWidthAt(zone, z) {
+        const t = (z - zone.zMin) / Math.max(1e-5, zone.zMax - zone.zMin);
+        return lerp(zone.widthStart, zone.widthEnd, Math.max(0, Math.min(1, t))) * 0.5;
+      }
+
+      function checkZoneFit(zone, stations, wallThickness) {
+        const samples = 24;
+        const failures = [];
+        for (let i = 0; i <= samples; i++) {
+          const z = lerp(zone.zMin, zone.zMax, i / samples);
+          const hw = zoneHalfWidthAt(zone, z);
+          const yBot = zone.yFloor;
+          const yTop = zone.yFloor + zone.height;
+          const testPts = [
+            { x: hw + wallThickness, y: yBot - wallThickness },
+            { x: hw + wallThickness, y: yTop + wallThickness },
+            { x: 0, y: yBot - wallThickness },
+            { x: 0, y: yTop + wallThickness },
+            { x: hw + wallThickness, y: (yBot + yTop) * 0.5 },
+          ];
+          for (const pt of testPts) {
+            if (!isPointInsideHull(pt.x, pt.y, z, stations, 0)) {
+              const st = sampleHullStation(z, stations);
+              failures.push({ z, xReq: pt.x, yReq: pt.y, st });
+            }
+          }
+        }
+        return failures;
+      }
+
+      function runFitCheck() {
+        const stations = SPEC.HULL_STATIONS_RAW.map((s) => ({ ...s }));
+        const zones = [SPEC.ZONES.COCKPIT, SPEC.ZONES.MAIN_ROOM, SPEC.ZONES.RAMP_AREA];
+        const tMin = SPEC.WALL_THICKNESS_MIN;
+
+        console.group('[FIT CHECK] Verifying interior zones inside outer hull (min wall 0.30 m)');
+        const initialResults = {};
+        let anyFail = false;
+        for (const zone of zones) {
+          const fails = checkZoneFit(zone, stations, tMin);
+          initialResults[zone.name] = fails.length === 0;
+          if (fails.length > 0) anyFail = true;
+          console.log(`Initial ${zone.name}: ${fails.length === 0 ? 'PASS' : `FAIL (${fails.length} sample points outside hull)`}`);
+        }
+
+        if (anyFail) {
+          // Iteratively widen/heighten bracketing hull stations (leaving z=0 nose tip sharp)
+          for (let iter = 0; iter < 80; iter++) {
+            const growW = new Set();
+            const growH = new Set();
+            for (const zone of zones) {
+              const fails = checkZoneFit(zone, stations, tMin);
+              for (const f of fails) {
+                for (let si = 1; si < stations.length; si++) {
+                  const st = stations[si];
+                  if (Math.abs(st.z - f.z) <= 2.05) {
+                    const cy = hullCenterY(st.z);
+                    if (st.w * 0.5 < f.xReq + 0.16) growW.add(si);
+                    if (st.h * 0.5 < Math.abs(f.yReq - cy) + 0.16) growH.add(si);
+                    // Also grow slightly if corner superellipse sum > 1
+                    growW.add(si);
+                    growH.add(si);
+                  }
+                }
+              }
+            }
+            if (growW.size === 0 && growH.size === 0) break;
+            for (const si of growW) {
+              stations[si].w = Number((stations[si].w + 0.08).toFixed(2));
+            }
+            for (const si of growH) {
+              stations[si].h = Number((stations[si].h + 0.08).toFixed(2));
+            }
+          }
+
+          // Smooth monotonic check: enforce non-decreasing hull growth from nose to cabin (z=0..10)
+          for (let i = 1; i <= 5; i++) {
+            stations[i].w = Math.max(stations[i].w, stations[i - 1].w);
+            stations[i].h = Math.max(stations[i].h, stations[i - 1].h);
+          }
+
+          console.log('[FIT CHECK] Station adjustments applied (interior kept unchanged):');
+          for (let i = 0; i < stations.length; i++) {
+            const raw = SPEC.HULL_STATIONS_RAW[i];
+            const adj = stations[i];
+            if (raw.w !== adj.w || raw.h !== adj.h) {
+              console.log(`  station z=${adj.z}: (${raw.w}x${raw.h}) -> (${adj.w}x${adj.h})`);
+            }
+          }
+        }
+
+        for (const zone of zones) {
+          const fails = checkZoneFit(zone, stations, tMin);
+          console.log(`Final ${zone.name}: ${fails.length === 0 ? 'PASS' : `FAIL (${fails.length})`}`);
+        }
+        console.groupEnd();
+        return stations;
+      }
+
+      const HULL_STATIONS = runFitCheck();
+
+      // =========================================================================
+      // 2. RENDERER+POST — Low-res 800x450 RT + Bayer 4x4 Dither + 6-bit Quantize
+      // =========================================================================
+      const viewportEl = document.getElementById('viewport');
+      const isSoftwareGl = (() => {
+        const probe = document.createElement('canvas');
+        const gl = probe.getContext('webgl2') || probe.getContext('webgl');
+        if (!gl) return true;
+        const ext = gl.getExtension('WEBGL_debug_renderer_info');
+        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+        const gpu = String(gl.getParameter(param) || '');
+        gl.getExtension('WEBGL_lose_context')?.loseContext();
+        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+      })();
+
+      const renderer = new THREE.WebGLRenderer({
+        antialias: false,
+        powerPreference: 'high-performance',
+      });
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping = THREE.NoToneMapping;
+      renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.shadowMap.enabled = false;
+      viewportEl.appendChild(renderer.domElement);
+
+      const renderTarget = new THREE.WebGLRenderTarget(SPEC.INTERNAL_W, SPEC.INTERNAL_H, {
+        minFilter: THREE.NearestFilter,
+        magFilter: THREE.NearestFilter,
+        generateMipmaps: false,
+        format: THREE.RGBAFormat,
+        type: THREE.UnsignedByteType,
+        depthBuffer: true,
+      });
+      renderTarget.texture.colorSpace = THREE.LinearSRGBColorSpace;
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(SPEC.FOG_SPACE_COLOR);
+      scene.fog = new THREE.Fog(SPEC.FOG_SPACE_COLOR, 14, 90);
+
+      // Subtle PMREM environment so dark gunmetal & pipes catch dim reflections
+      const pmremGen = new THREE.PMREMGenerator(renderer);
+      scene.environment = pmremGen.fromScene(new RoomEnvironment(), 0.04).texture;
+      scene.environmentIntensity = 0.42;
+      pmremGen.dispose();
+
+      // Shared PS1 Vertex Jitter uniforms (toggle with J, default OFF)
+      const ps1Uniforms = {
+        uPs1Jitter: { value: 0.0 },
+        uJitterGrid: { value: new THREE.Vector2(240.0, 135.0) },
+      };
+
+      function applyPs1Material(material) {
+        material.onBeforeCompile = (shader) => {
+          shader.uniforms.uPs1Jitter = ps1Uniforms.uPs1Jitter;
+          shader.uniforms.uJitterGrid = ps1Uniforms.uJitterGrid;
+          shader.vertexShader =
+            'uniform float uPs1Jitter;\nuniform vec2 uJitterGrid;\n' + shader.vertexShader;
+          shader.vertexShader = shader.vertexShader.replace(
+            '#include <project_vertex>',
+            `#include <project_vertex>
+            if (uPs1Jitter > 0.5) {
+              vec4 snapped = gl_Position;
+              vec3 ndc = snapped.xyz / max(0.0001, snapped.w);
+              ndc.x = floor(uJitterGrid.x * ndc.x + 0.5) / uJitterGrid.x;
+              ndc.y = floor(uJitterGrid.y * ndc.y + 0.5) / uJitterGrid.y;
+              snapped.xyz = ndc * snapped.w;
+              gl_Position = snapped;
+            }`
+          );
+        };
+        material.customProgramCacheKey = () => 'ps1_vertex_snap_v1';
+        return material;
+      }
+
+      // Post-processing fullscreen quad (Bayer 4x4 dither + 6-bit quantize + gamma/exposure lift)
+      const postScene = new THREE.Scene();
+      const postCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+      const postMaterial = new THREE.ShaderMaterial({
+        uniforms: {
+          tDiffuse: { value: renderTarget.texture },
+          uInternalSize: { value: new THREE.Vector2(SPEC.INTERNAL_W, SPEC.INTERNAL_H) },
+          uDitherStrength: { value: SPEC.DITHER_STRENGTH },
+          uQuantLevels: { value: Math.pow(2, SPEC.QUANT_BITS) - 1.0 },
+          uGammaLift: { value: SPEC.GAMMA_LIFT },
+          uExposure: { value: SPEC.EXPOSURE_LIFT },
+          uDarkLift: { value: SPEC.DARK_LIFT },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = vec4(position.xy, 0.0, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform sampler2D tDiffuse;
+          uniform vec2 uInternalSize;
+          uniform float uDitherStrength;
+          uniform float uQuantLevels;
+          uniform float uGammaLift;
+          uniform float uExposure;
+          uniform float uDarkLift;
+          varying vec2 vUv;
+
+          float bayer4x4(vec2 pos) {
+            int x = int(mod(pos.x, 4.0));
+            int y = int(mod(pos.y, 4.0));
+            int idx = x + y * 4;
+            float m = 0.0;
+            if (idx == 0) m = 0.0;
+            else if (idx == 1) m = 8.0;
+            else if (idx == 2) m = 2.0;
+            else if (idx == 3) m = 10.0;
+            else if (idx == 4) m = 12.0;
+            else if (idx == 5) m = 4.0;
+            else if (idx == 6) m = 14.0;
+            else if (idx == 7) m = 6.0;
+            else if (idx == 8) m = 3.0;
+            else if (idx == 9) m = 11.0;
+            else if (idx == 10) m = 1.0;
+            else if (idx == 11) m = 9.0;
+            else if (idx == 12) m = 15.0;
+            else if (idx == 13) m = 7.0;
+            else if (idx == 14) m = 13.0;
+            else m = 5.0;
+            return (m + 0.5) / 16.0 - 0.5;
+          }
+
+          void main() {
+            // Snap UV to exact low-res texel center for sharp nearest-neighbor upscale
+            vec2 texel = (floor(vUv * uInternalSize) + 0.5) / uInternalSize;
+            vec3 col = texture2D(tDiffuse, texel).rgb;
+
+            // Exposure & gamma lift so dark PS1 corners remain readable
+            col = max(vec3(0.0), col * uExposure + vec3(uDarkLift));
+            col = pow(col, vec3(uGammaLift));
+
+            // Bayer 4x4 ordered dither + 6-bit per channel quantization
+            vec2 pixelCoord = floor(vUv * uInternalSize);
+            float d = bayer4x4(pixelCoord) * (uDitherStrength / uQuantLevels) * 2.5;
+            col = clamp(col + vec3(d), 0.0, 1.0);
+            col = floor(col * uQuantLevels + 0.5) / uQuantLevels;
+
+            gl_FragColor = vec4(col, 1.0);
+          }
+        `,
+        depthTest: false,
+        depthWrite: false,
+      });
+      postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMaterial));
+
+      // =========================================================================
+      // 3. TEXTURES — Procedural Gritty PS1 Canvas Textures (No Smoothing)
+      // =========================================================================
+      const textureCache = new Map();
+
+      function mulberry32(seed) {
+        let a = seed >>> 0;
+        return function () {
+          a |= 0;
+          a = (a + 0x6d2b79f5) | 0;
+          let t = Math.imul(a ^ (a >>> 15), 1 | a);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+
+      const BAYER_4X4 = [
+        [0, 8, 2, 10],
+        [12, 4, 14, 6],
+        [3, 11, 1, 9],
+        [15, 7, 13, 5],
+      ];
+
+      function ditherAndQuantizeCanvas(ctx, size, step = 12, ditherAmt = 10) {
+        const img = ctx.getImageData(0, 0, size, size);
+        const d = img.data;
+        for (let y = 0; y < size; y++) {
+          for (let x = 0; x < size; x++) {
+            const i = (y * size + x) * 4;
+            const b = (BAYER_4X4[y & 3][x & 3] / 16 - 0.5) * ditherAmt;
+            for (let c = 0; c < 3; c++) {
+              const v = Math.max(0, Math.min(255, d[i + c] + b));
+              d[i + c] = Math.round(v / step) * step;
+            }
+          }
+        }
+        ctx.putImageData(img, 0, 0);
+      }
+
+      function addGrimeAndScratches(ctx, size, rng, intensity = 1.0) {
+        // Noise speckles
+        const count = Math.floor(size * size * 0.08 * intensity);
+        for (let i = 0; i < count; i++) {
+          const x = Math.floor(rng() * size);
+          const y = Math.floor(rng() * size);
+          const dark = rng() > 0.35;
+          ctx.fillStyle = dark ? `rgba(18,16,14,${0.08 + rng() * 0.14})` : `rgba(245,240,225,${0.06 + rng() * 0.12})`;
+          ctx.fillRect(x, y, 1, 1);
+        }
+        // Scratches
+        const scratches = Math.floor(10 * intensity);
+        for (let i = 0; i < scratches; i++) {
+          const x0 = rng() * size;
+          const y0 = rng() * size;
+          const ang = (rng() - 0.5) * 0.8;
+          const len = 6 + rng() * (size * 0.25);
+          ctx.strokeStyle = rng() > 0.4 ? 'rgba(235,230,220,0.22)' : 'rgba(25,22,20,0.26)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(x0, y0);
+          ctx.lineTo(x0 + Math.cos(ang) * len, y0 + Math.sin(ang) * len);
+          ctx.stroke();
+        }
+      }
+
+      function drawRivetsAlong(ctx, x0, y0, x1, y1, count, radius = 1) {
+        for (let i = 0; i <= count; i++) {
+          const t = i / count;
+          const x = Math.round(lerp(x0, x1, t));
+          const y = Math.round(lerp(y0, y1, t));
+          ctx.fillStyle = 'rgba(20,18,16,0.55)';
+          ctx.fillRect(x, y, radius + 1, radius + 1);
+          ctx.fillStyle = 'rgba(245,240,230,0.45)';
+          ctx.fillRect(x, y, radius, radius);
+        }
+      }
+
+      /**
+       * makeTexture(type, size, seed, options)
+       * Procedural gritty PS1 CanvasTexture generator.
+       * Types for Stage 1 & later stages:
+       *   hull_livery, metal_panel, metal_dark, floor_grating, hazard_stripes,
+       *   quilted_pad, pipe_metal, glass_scratched, planet_ground, rock,
+       *   fabric_olive, wood_laminate, ceramic_tile, crate_olive, screen_crt, rust_metal
+       */
+      function makeTexture(type, size = 128, seed = 1, options = {}) {
+        const key = `${type}_${size}_${seed}_${JSON.stringify(options)}`;
+        if (textureCache.has(key)) return textureCache.get(key);
+
+        const s = Math.max(64, Math.min(256, size));
+        const canvas = document.createElement('canvas');
+        canvas.width = s;
+        canvas.height = s;
+        const ctx = canvas.getContext('2d');
+        const rng = mulberry32(seed);
+
+        if (type === 'hull_livery') {
+          // UV layout: u = z / 26 (0=nose, 1=tail)
+          // v in [0, 0.5]: Port side (0 = belly, 0.5 = top spine)
+          // v in [0.5, 1.0]: Starboard side (0.5 = top spine, 1.0 = belly)
+          const half = s / 2;
+          ctx.fillStyle = '#ddd4c1';
+          ctx.fillRect(0, 0, s, s);
+
+          // Subtle tonal variation across hull panels
+          const cols = 10;
+          const rows = 8;
+          const cw = s / cols;
+          const ch = s / rows;
+          for (let r = 0; r < rows; r++) {
+            for (let c = 0; c < cols; c++) {
+              const shade = Math.floor((rng() - 0.5) * 14);
+              ctx.fillStyle = `rgb(${220 + shade},${210 + shade},${191 + shade})`;
+              ctx.fillRect(c * cw, r * ch, cw, ch);
+            }
+          }
+
+          // Dark gray belly along v near 0 and v near 1 (in canvas y: top and bottom edges)
+          const bellyH = Math.round(s * 0.14);
+          ctx.fillStyle = '#383a3e';
+          ctx.fillRect(0, 0, s, bellyH);
+          ctx.fillRect(0, s - bellyH, s, bellyH);
+          // Belly grime trim line
+          ctx.fillStyle = '#252629';
+          ctx.fillRect(0, bellyH - 2, s, 3);
+          ctx.fillRect(0, s - bellyH - 1, s, 3);
+
+          // Dark navy nose cone (u < 0.12) & dorsal spine stripe (near y = half)
+          const noseW = Math.round(s * 0.11);
+          ctx.fillStyle = '#1d2b3b';
+          ctx.fillRect(0, 0, noseW, s);
+          ctx.fillRect(0, half - Math.round(s * 0.045), Math.round(s * 0.45), Math.round(s * 0.09));
+
+          // 70s Livery Stripe on BOTH flanks: orange (#c84b1d) with dark navy (#1d2b3b) & dark red (#7c2219) edges
+          const drawFlankLivery = (signY) => {
+            // yCenter is half + signY * offset
+            const baseY = (yFrac) => Math.round(half + signY * (yFrac * half));
+            ctx.beginPath();
+            ctx.moveTo(Math.round(s * 0.08), baseY(0.20));
+            ctx.lineTo(Math.round(s * 0.52), baseY(0.28));
+            ctx.lineTo(Math.round(s * 0.62), baseY(0.10));
+            ctx.lineTo(Math.round(s * 0.88), baseY(0.10));
+            ctx.lineTo(Math.round(s * 0.88), baseY(0.24));
+            ctx.lineTo(Math.round(s * 0.65), baseY(0.24));
+            ctx.lineTo(Math.round(s * 0.54), baseY(0.42));
+            ctx.lineTo(Math.round(s * 0.08), baseY(0.32));
+            ctx.closePath();
+            ctx.fillStyle = '#c84b1d';
+            ctx.fill();
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = '#1d2b3b';
+            ctx.stroke();
+
+            // Dark red inner edge accent
+            ctx.beginPath();
+            ctx.moveTo(Math.round(s * 0.10), baseY(0.31));
+            ctx.lineTo(Math.round(s * 0.53), baseY(0.41));
+            ctx.lineTo(Math.round(s * 0.65), baseY(0.23));
+            ctx.lineTo(Math.round(s * 0.88), baseY(0.23));
+            ctx.strokeStyle = '#7c2219';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+
+            // Ship Number "07" stenciled cleanly upright on both flanks
+            // Port (signY > 0): +x is tail (right), +y is belly (down) -> normal (1,1)
+            // Starboard (signY < 0): +x is tail (left on screen), +y is top (down in canvas) -> rotate 180 deg
+            ctx.save();
+            const nx = Math.round(s * 0.72);
+            const ny = baseY(0.42);
+            ctx.translate(nx, ny);
+            if (signY < 0) {
+              ctx.rotate(Math.PI);
+            }
+            ctx.fillStyle = '#252b34';
+            ctx.font = `bold ${Math.round(s * 0.095)}px monospace`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('07', 0, 0);
+            ctx.restore();
+
+            // Small stencil warning marks
+            ctx.fillStyle = '#7c2219';
+            ctx.fillRect(Math.round(s * 0.25), baseY(0.48), Math.round(s * 0.04), 3);
+            ctx.fillStyle = '#252b34';
+            ctx.fillRect(Math.round(s * 0.42), baseY(0.55), Math.round(s * 0.05), 2);
+          };
+          drawFlankLivery(-1);
+          drawFlankLivery(1);
+
+          // Panel lines & soot streaks
+          ctx.strokeStyle = 'rgba(38,34,30,0.45)';
+          ctx.lineWidth = 1;
+          for (let c = 1; c < cols; c++) {
+            const x = Math.round(c * cw);
+            ctx.beginPath();
+            ctx.moveTo(x, 0);
+            ctx.lineTo(x, s);
+            ctx.stroke();
+            if (c % 2 === 0) drawRivetsAlong(ctx, x + 2, 4, x + 2, s - 4, 16, 1);
+          }
+          for (let r = 1; r < rows; r++) {
+            const y = Math.round(r * ch);
+            ctx.beginPath();
+            ctx.moveTo(0, y);
+            ctx.lineTo(s, y);
+            ctx.stroke();
+          }
+          // Exhaust soot streaks near tail
+          const sootGrad = ctx.createLinearGradient(s * 0.80, 0, s, 0);
+          sootGrad.addColorStop(0, 'rgba(18,16,14,0)');
+          sootGrad.addColorStop(1, 'rgba(18,16,14,0.42)');
+          ctx.fillStyle = sootGrad;
+          ctx.fillRect(Math.round(s * 0.80), 0, Math.round(s * 0.20), s);
+
+          addGrimeAndScratches(ctx, s, rng, 1.3);
+          ditherAndQuantizeCanvas(ctx, s, 10, 8);
+        } else if (type === 'metal_panel') {
+          const base = options.tint || [176, 169, 152];
+          ctx.fillStyle = `rgb(${base[0]},${base[1]},${base[2]})`;
+          ctx.fillRect(0, 0, s, s);
+
+          // Panel grid 2x2
+          const half = s / 2;
+          for (let py = 0; py < 2; py++) {
+            for (let px = 0; px < 2; px++) {
+              const x = px * half;
+              const y = py * half;
+              const delta = Math.floor((rng() - 0.5) * 14);
+              ctx.fillStyle = `rgb(${base[0] + delta},${base[1] + delta},${base[2] + delta})`;
+              ctx.fillRect(x + 2, y + 2, half - 4, half - 4);
+
+              // Top/left highlight, bottom/right bevel shadow
+              ctx.fillStyle = 'rgba(245,240,228,0.22)';
+              ctx.fillRect(x + 1, y + 1, half - 2, 2);
+              ctx.fillRect(x + 1, y + 1, 2, half - 2);
+              ctx.fillStyle = 'rgba(24,22,20,0.45)';
+              ctx.fillRect(x, y + half - 2, half, 2);
+              ctx.fillRect(x + half - 2, y, 2, half);
+
+              // Corner grime
+              const cg = ctx.createRadialGradient(x + half / 2, y + half / 2, half * 0.2, x + half / 2, y + half / 2, half * 0.72);
+              cg.addColorStop(0, 'rgba(28,24,20,0)');
+              cg.addColorStop(1, 'rgba(28,24,20,0.24)');
+              ctx.fillStyle = cg;
+              ctx.fillRect(x, y, half, half);
+
+              // Rivets
+              drawRivetsAlong(ctx, x + 5, y + 5, x + half - 7, y + 5, 4, 1);
+              drawRivetsAlong(ctx, x + 5, y + half - 7, x + half - 7, y + half - 7, 4, 1);
+            }
+          }
+          // Occasional rust drip
+          for (let i = 0; i < 4; i++) {
+            const rx = Math.floor(rng() * s);
+            const ry = Math.floor(rng() * s * 0.7);
+            ctx.fillStyle = 'rgba(110,58,28,0.32)';
+            ctx.fillRect(rx, ry, 2, 6 + Math.floor(rng() * 14));
+          }
+          addGrimeAndScratches(ctx, s, rng, 1.1);
+          ditherAndQuantizeCanvas(ctx, s, 12, 10);
+        } else if (type === 'metal_dark') {
+          ctx.fillStyle = '#383b40';
+          ctx.fillRect(0, 0, s, s);
+          for (let y = 0; y < s; y += 16) {
+            ctx.fillStyle = (y / 16) % 2 === 0 ? '#3e4247' : '#33363b';
+            ctx.fillRect(0, y, s, 16);
+            ctx.fillStyle = 'rgba(15,16,18,0.6)';
+            ctx.fillRect(0, y + 14, s, 2);
+            ctx.fillStyle = 'rgba(200,205,210,0.16)';
+            ctx.fillRect(0, y, s, 1);
+          }
+          drawRivetsAlong(ctx, 6, 6, s - 8, 6, 8, 1);
+          drawRivetsAlong(ctx, 6, s - 8, s - 8, s - 8, 8, 1);
+          addGrimeAndScratches(ctx, s, rng, 1.2);
+          ditherAndQuantizeCanvas(ctx, s, 10, 8);
+        } else if (type === 'floor_grating') {
+          ctx.fillStyle = '#2b2d30';
+          ctx.fillRect(0, 0, s, s);
+          // Industrial deck plate + ribbed rubber grating
+          const pad = Math.round(s * 0.08);
+          ctx.fillStyle = '#222427';
+          ctx.fillRect(pad, pad, s - pad * 2, s - pad * 2);
+          for (let y = pad + 4; y < s - pad - 2; y += 6) {
+            ctx.fillStyle = '#3a3d42';
+            ctx.fillRect(pad + 4, y, s - pad * 2 - 8, 2);
+            ctx.fillStyle = '#161719';
+            ctx.fillRect(pad + 4, y + 2, s - pad * 2 - 8, 2);
+          }
+          // Border plate frame + bolts
+          ctx.strokeStyle = '#4c5056';
+          ctx.lineWidth = 3;
+          ctx.strokeRect(2, 2, s - 4, s - 4);
+          drawRivetsAlong(ctx, 6, 6, s - 8, 6, 5, 1);
+          drawRivetsAlong(ctx, 6, s - 8, s - 8, s - 8, 5, 1);
+          addGrimeAndScratches(ctx, s, rng, 1.4);
+          ditherAndQuantizeCanvas(ctx, s, 10, 9);
+        } else if (type === 'hazard_stripes') {
+          ctx.fillStyle = '#c48f22';
+          ctx.fillRect(0, 0, s, s);
+          ctx.fillStyle = '#1b1c1f';
+          const stripeW = s / 4;
+          for (let i = -s; i < s * 2; i += stripeW * 2) {
+            ctx.beginPath();
+            ctx.moveTo(i, 0);
+            ctx.lineTo(i + stripeW, 0);
+            ctx.lineTo(i + stripeW - s, s);
+            ctx.lineTo(i - s, s);
+            ctx.closePath();
+            ctx.fill();
+          }
+          addGrimeAndScratches(ctx, s, rng, 1.6);
+          ditherAndQuantizeCanvas(ctx, s, 12, 10);
+        } else if (type === 'quilted_pad') {
+          ctx.fillStyle = '#beb39b';
+          ctx.fillRect(0, 0, s, s);
+          const step = s / 4;
+          ctx.strokeStyle = 'rgba(58,50,38,0.55)';
+          ctx.lineWidth = 2;
+          for (let i = -s; i <= s * 2; i += step) {
+            ctx.beginPath();
+            ctx.moveTo(i, 0);
+            ctx.lineTo(i + s, s);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(i, s);
+            ctx.lineTo(i + s, 0);
+            ctx.stroke();
+          }
+          // Puff highlights inside diamonds
+          for (let y = step * 0.5; y < s; y += step) {
+            for (let x = step * 0.5; x < s; x += step) {
+              const g = ctx.createRadialGradient(x, y, 1, x, y, step * 0.45);
+              g.addColorStop(0, 'rgba(240,232,216,0.28)');
+              g.addColorStop(1, 'rgba(55,48,38,0.16)');
+              ctx.fillStyle = g;
+              ctx.fillRect(x - step * 0.5, y - step * 0.5, step, step);
+            }
+          }
+          addGrimeAndScratches(ctx, s, rng, 0.8);
+          ditherAndQuantizeCanvas(ctx, s, 10, 9);
+        } else if (type === 'pipe_metal') {
+          const base = options.tint || [94, 96, 92];
+          const grad = ctx.createLinearGradient(0, 0, 0, s);
+          grad.addColorStop(0, `rgb(${base[0] - 25},${base[1] - 25},${base[2] - 25})`);
+          grad.addColorStop(0.35, `rgb(${base[0] + 22},${base[1] + 22},${base[2] + 22})`);
+          grad.addColorStop(0.7, `rgb(${base[0]},${base[1]},${base[2]})`);
+          grad.addColorStop(1, `rgb(${base[0] - 32},${base[1] - 32},${base[2] - 32})`);
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, s, s);
+          // Collar grime rings
+          ctx.fillStyle = 'rgba(20,18,16,0.5)';
+          ctx.fillRect(Math.round(s * 0.48), 0, 4, s);
+          ctx.fillRect(0, 0, 3, s);
+          addGrimeAndScratches(ctx, s, rng, 1.0);
+          ditherAndQuantizeCanvas(ctx, s, 10, 8);
+        } else if (type === 'glass_scratched') {
+          ctx.fillStyle = 'rgba(155, 195, 210, 0.25)';
+          ctx.fillRect(0, 0, s, s);
+          // Edge dust vignette
+          const g = ctx.createRadialGradient(s / 2, s / 2, s * 0.2, s / 2, s / 2, s * 0.68);
+          g.addColorStop(0, 'rgba(255,255,255,0.03)');
+          g.addColorStop(1, 'rgba(180,190,195,0.32)');
+          ctx.fillStyle = g;
+          ctx.fillRect(0, 0, s, s);
+          // Diagonal scratches & glint
+          ctx.strokeStyle = 'rgba(235,248,255,0.35)';
+          ctx.lineWidth = 1;
+          for (let i = 0; i < 16; i++) {
+            const x = rng() * s;
+            const y = rng() * s;
+            ctx.beginPath();
+            ctx.moveTo(x, y);
+            ctx.lineTo(x + 8 + rng() * 16, y - 6 - rng() * 14);
+            ctx.stroke();
+          }
+        } else if (type === 'planet_ground') {
+          ctx.fillStyle = '#8b4e2f';
+          ctx.fillRect(0, 0, s, s);
+          for (let i = 0; i < s * 2; i++) {
+            const x = rng() * s;
+            const y = rng() * s;
+            const r = 1 + rng() * 5;
+            ctx.fillStyle = rng() > 0.5 ? 'rgba(62,32,20,0.32)' : 'rgba(178,108,64,0.28)';
+            ctx.fillRect(x, y, r, r * 0.7);
+          }
+          addGrimeAndScratches(ctx, s, rng, 1.0);
+          ditherAndQuantizeCanvas(ctx, s, 12, 12);
+        } else if (type === 'rock') {
+          ctx.fillStyle = '#5a3a2c';
+          ctx.fillRect(0, 0, s, s);
+          for (let i = 0; i < 40; i++) {
+            ctx.fillStyle = rng() > 0.5 ? 'rgba(34,20,16,0.45)' : 'rgba(128,86,62,0.35)';
+            ctx.fillRect(rng() * s, rng() * s, 4 + rng() * 14, 3 + rng() * 10);
+          }
+          ditherAndQuantizeCanvas(ctx, s, 14, 12);
+        } else if (type === 'fabric_olive') {
+          ctx.fillStyle = '#626845';
+          ctx.fillRect(0, 0, s, s);
+          for (let y = 0; y < s; y += 16) {
+            ctx.fillStyle = 'rgba(25,28,18,0.4)';
+            ctx.fillRect(0, y, s, 2);
+          }
+          addGrimeAndScratches(ctx, s, rng, 0.9);
+          ditherAndQuantizeCanvas(ctx, s, 12, 10);
+        } else if (type === 'wood_laminate') {
+          ctx.fillStyle = '#a48f6c';
+          ctx.fillRect(0, 0, s, s);
+          for (let i = 0; i < 18; i++) {
+            ctx.fillStyle = 'rgba(72,56,36,0.18)';
+            ctx.fillRect(0, rng() * s, s, 1 + rng() * 2);
+          }
+          addGrimeAndScratches(ctx, s, rng, 0.9);
+          ditherAndQuantizeCanvas(ctx, s, 12, 8);
+        } else if (type === 'ceramic_tile') {
+          ctx.fillStyle = '#c8c3b4';
+          ctx.fillRect(0, 0, s, s);
+          const t = s / 4;
+          ctx.strokeStyle = '#5e5a50';
+          ctx.lineWidth = 2;
+          for (let i = 0; i <= s; i += t) {
+            ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, s); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(s, i); ctx.stroke();
+          }
+          addGrimeAndScratches(ctx, s, rng, 1.0);
+          ditherAndQuantizeCanvas(ctx, s, 10, 8);
+        } else if (type === 'crate_olive') {
+          ctx.fillStyle = '#4e5b42';
+          ctx.fillRect(0, 0, s, s);
+          ctx.strokeStyle = '#2c3424';
+          ctx.lineWidth = 6;
+          ctx.strokeRect(3, 3, s - 6, s - 6);
+          ctx.fillStyle = '#d4c38e';
+          ctx.font = `bold ${Math.round(s * 0.14)}px monospace`;
+          ctx.fillText('CARGO', s * 0.18, s * 0.55);
+          addGrimeAndScratches(ctx, s, rng, 1.2);
+          ditherAndQuantizeCanvas(ctx, s, 12, 9);
+        } else if (type === 'screen_crt') {
+          ctx.fillStyle = '#0e1f17';
+          ctx.fillRect(0, 0, s, s);
+          ctx.fillStyle = '#48d47b';
+          ctx.fillRect(8, 10, s * 0.65, 4);
+          ctx.fillRect(8, 22, s * 0.45, 3);
+          ctx.fillRect(8, 32, s * 0.72, 3);
+          for (let y = 0; y < s; y += 3) {
+            ctx.fillStyle = 'rgba(0,0,0,0.35)';
+            ctx.fillRect(0, y, s, 1);
+          }
+        } else if (type === 'rust_metal') {
+          ctx.fillStyle = '#534137';
+          ctx.fillRect(0, 0, s, s);
+          addGrimeAndScratches(ctx, s, rng, 1.8);
+          ditherAndQuantizeCanvas(ctx, s, 14, 12);
+        }
+
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.minFilter = THREE.NearestFilter;
+        tex.magFilter = THREE.NearestFilter;
+        tex.generateMipmaps = false;
+        tex.wrapS = options.clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+        tex.wrapT = options.clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+        tex.needsUpdate = true;
+        textureCache.set(key, tex);
+        return tex;
+      }
+
+      // Shared geometry helper: scale ExtrudeGeometry UVs so textures tile cleanly in meters
+      function scaleWallUVs(geom, repeatPerMeter = 0.5) {
+        const uv = geom.attributes.uv;
+        if (!uv) return geom;
+        for (let i = 0; i < uv.count; i++) {
+          uv.setXY(i, uv.getX(i) * repeatPerMeter, uv.getY(i) * repeatPerMeter);
+        }
+        uv.needsUpdate = true;
+        return geom;
+      }
+
+      // Apply baked PS1 vertex-color ambient occlusion to any BufferGeometry
+      function applyVertexAO(geom, aoFn) {
+        const pos = geom.attributes.position;
+        const colors = new Float32Array(pos.count * 3);
+        for (let i = 0; i < pos.count; i++) {
+          const ao = Math.max(0.28, Math.min(1.0, aoFn(pos.getX(i), pos.getY(i), pos.getZ(i))));
+          colors[i * 3] = ao;
+          colors[i * 3 + 1] = ao;
+          colors[i * 3 + 2] = ao;
+        }
+        geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        return geom;
+      }
+
+      // =========================================================================
+      // 4. WINDOWS — Reusable makeWindow() for Cutouts, Beveled Frames & Glass
+      // =========================================================================
+      const windowGlassMaterials = [];
+
+      function getWindowOutline2D(shapeType, width, height, segments = 16) {
+        const pts = [];
+        if (shapeType === 'round') {
+          const rx = width * 0.5;
+          const ry = height * 0.5;
+          for (let i = 0; i < segments; i++) {
+            const a = (i / segments) * Math.PI * 2;
+            pts.push({ u: Math.cos(a) * rx, v: Math.sin(a) * ry });
+          }
+        } else {
+          // 'angled' cockpit side window: sporty 6-point chamfered trapezoid
+          const hw = width * 0.5;
+          const hh = height * 0.5;
+          pts.push(
+            { u: -hw * 0.92, v: -hh * 0.72 },
+            { u: hw * 0.85,  v: -hh },
+            { u: hw,         v: -hh * 0.55 },
+            { u: hw * 0.92,  v: hh * 0.78 },
+            { u: -hw * 0.45, v: hh },
+            { u: -hw,        v: hh * 0.35 }
+          );
+        }
+        return pts;
+      }
+
+      function shapeFromPoints(pts, scale = 1.0) {
+        const s = new THREE.Shape();
+        pts.forEach((p, i) => {
+          const x = p.u * scale;
+          const y = p.v * scale;
+          if (i === 0) s.moveTo(x, y);
+          else s.lineTo(x, y);
+        });
+        s.closePath();
+        return s;
+      }
+
+      function pathFromPoints(pts, offsetU = 0, offsetV = 0, mirrorU = false) {
+        const p = new THREE.Path();
+        const ordered = mirrorU ? [...pts].reverse() : pts;
+        ordered.forEach((pt, i) => {
+          const x = (mirrorU ? -pt.u : pt.u) + offsetU;
+          const y = pt.v + offsetV;
+          if (i === 0) p.moveTo(x, y);
+          else p.lineTo(x, y);
+        });
+        p.closePath();
+        return p;
+      }
+
+      /**
+       * makeWindow(shape: 'round'|'angled', width, height, wallThickness, options)
+       * Returns:
+       *   { group, outline2D, hullPolyZY, addHoleToWallShape(wallShape, wallFlipU) }
+       * Used by EVERY window in the ship so wall holes, frames, glass, and hull skin holes match identically.
+       */
+      function makeWindow(shape, width, height, wallThickness, options = {}) {
+        const segments = shape === 'round' ? 16 : 6;
+        const outline2D = getWindowOutline2D(shape, width, height, segments);
+        const zCenter = options.z ?? 0;
+        const yCenter = options.y ?? 2.2;
+        const side = options.side ?? 'left'; // 'left' (-X) or 'right' (+X)
+        const xInner = options.xInner ?? (side === 'left' ? -1.9 : 1.9);
+        const tiltY = options.tiltY ?? 0; // yaw angle of wall normal if cockpit wall is tapered
+
+        const group = new THREE.Group();
+        group.name = options.id || `window_${shape}`;
+        group.position.set(xInner, yCenter, zCenter);
+        group.rotation.y = side === 'left' ? -Math.PI / 2 + tiltY : Math.PI / 2 - tiltY;
+
+        const frameMat = applyPs1Material(
+          new THREE.MeshStandardMaterial({
+            map: makeTexture('metal_dark', 128, 31),
+            roughness: 0.55,
+            metalness: 0.45,
+            vertexColors: true,
+          })
+        );
+
+        // 1. Interior thick beveled metal frame ring (local XY = window plane, +Z = outward toward hull)
+        const framePad = shape === 'round' ? 1.24 : 1.18;
+        const frameOuter = shapeFromPoints(outline2D, framePad);
+        frameOuter.holes.push(pathFromPoints(outline2D, 0, 0, false));
+        const frameGeo = new THREE.ExtrudeGeometry(frameOuter, {
+          depth: 0.06,
+          bevelEnabled: true,
+          bevelThickness: 0.02,
+          bevelSize: 0.02,
+          bevelSegments: 1,
+        });
+        frameGeo.translate(0, 0, -0.04);
+        scaleWallUVs(frameGeo, 1.5);
+        applyVertexAO(frameGeo, (_x, _y, z) => (z > 0 ? 0.75 : 0.95));
+        const innerFrameMesh = new THREE.Mesh(frameGeo, frameMat);
+        innerFrameMesh.name = `${group.name}_inner_frame`;
+        group.add(innerFrameMesh);
+
+        // 2. Bolts around the interior frame
+        const boltCount = shape === 'round' ? 10 : 8;
+        const boltGeo = new THREE.CylinderGeometry(0.016, 0.016, 0.025, 6);
+        boltGeo.rotateX(Math.PI / 2);
+        const boltMat = applyPs1Material(
+          new THREE.MeshStandardMaterial({
+            map: makeTexture('metal_dark', 64, 77),
+            roughness: 0.4,
+            metalness: 0.6,
+          })
+        );
+        const bolts = new THREE.InstancedMesh(boltGeo, boltMat, boltCount);
+        bolts.name = `${group.name}_bolts`;
+        const dummy = new THREE.Object3D();
+        for (let i = 0; i < boltCount; i++) {
+          const ptIdx = Math.floor((i / boltCount) * outline2D.length);
+          const pNext = outline2D[(ptIdx + 1) % outline2D.length];
+          const pCurr = outline2D[ptIdx];
+          const frac = (i / boltCount) * outline2D.length - ptIdx;
+          const u = lerp(pCurr.u, pNext.u, frac) * 1.13;
+          const v = lerp(pCurr.v, pNext.v, frac) * 1.13;
+          dummy.position.set(u, v, -0.055);
+          dummy.updateMatrix();
+          bolts.setMatrixAt(i, dummy.matrix);
+        }
+        bolts.instanceMatrix.needsUpdate = true;
+        bolts.computeBoundingSphere();
+        group.add(bolts);
+
+        // 3. Recessed wall-to-hull tunnel liner (connects interior wall hole to outer hull skin)
+        const linerOuter = shapeFromPoints(outline2D, 1.07);
+        linerOuter.holes.push(pathFromPoints(outline2D, 0, 0, false));
+        const linerGeo = new THREE.ExtrudeGeometry(linerOuter, {
+          depth: wallThickness + 0.08,
+          bevelEnabled: false,
+        });
+        linerGeo.translate(0, 0, -0.02);
+        scaleWallUVs(linerGeo, 1.2);
+        applyVertexAO(linerGeo, (_x, _y, z) => lerp(0.9, 0.55, Math.min(1, z / Math.max(0.1, wallThickness))));
+        const linerMesh = new THREE.Mesh(linerGeo, frameMat);
+        linerMesh.name = `${group.name}_tunnel`;
+        group.add(linerMesh);
+
+        // 4. Exterior flush bezel ring at outer hull surface
+        const extFrameGeo = new THREE.ExtrudeGeometry(frameOuter, {
+          depth: 0.05,
+          bevelEnabled: true,
+          bevelThickness: 0.015,
+          bevelSize: 0.015,
+          bevelSegments: 1,
+        });
+        extFrameGeo.translate(0, 0, wallThickness - 0.03);
+        scaleWallUVs(extFrameGeo, 1.5);
+        applyVertexAO(extFrameGeo, () => 0.9);
+        const extFrameMesh = new THREE.Mesh(extFrameGeo, frameMat);
+        extFrameMesh.name = `${group.name}_ext_bezel`;
+        group.add(extFrameMesh);
+
+        // 5. Thin semi-transparent scratched glass pane
+        const glassShape = shapeFromPoints(outline2D, 1.0);
+        const glassGeo = new THREE.ShapeGeometry(glassShape);
+        glassGeo.translate(0, 0, wallThickness * 0.52);
+        scaleWallUVs(glassGeo, 0.9);
+        const glassMat = applyPs1Material(
+          new THREE.MeshStandardMaterial({
+            map: makeTexture('glass_scratched', 128, 91, { clamp: true }),
+            color: 0xaad4e6,
+            transparent: true,
+            opacity: 0.30,
+            roughness: 0.15,
+            metalness: 0.1,
+            emissive: new THREE.Color(0xffe0a0),
+            emissiveIntensity: 0.05,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+          })
+        );
+        windowGlassMaterials.push(glassMat);
+        const glassMesh = new THREE.Mesh(glassGeo, glassMat);
+        glassMesh.name = `${group.name}_glass`;
+        glassMesh.renderOrder = 4;
+        group.add(glassMesh);
+
+        // Exact polygon in world (z, y) coordinates for carving the outer hull skin
+        const cosT = Math.cos(tiltY);
+        const hullPolyZY = outline2D.map((pt) => ({
+          z: zCenter + (side === 'left' ? pt.u * cosT : pt.u * cosT),
+          y: yCenter + pt.v,
+        }));
+
+        return {
+          group,
+          outline2D,
+          hullPolyZY,
+          side,
+          addHoleToWallShape(wallShape, mirrorU = false) {
+            const uCenter = mirrorU ? -zCenter : zCenter;
+            wallShape.holes.push(pathFromPoints(outline2D, uCenter, yCenter, mirrorU));
+          },
+        };
+      }
+
+      // =========================================================================
+      // 5. HULL — One Smooth Lofted Skin (48x28) + Exact Openings + Placeholders
+      // =========================================================================
+      const shipGroup = new THREE.Group();
+      shipGroup.name = 'SHIP_SC07';
+      scene.add(shipGroup);
+
+      // Pure convex-polygon triangle clipper: removes `poly` from triangle list
+      // Triangles store { pos:[3][3], nrm:[3][3], uv:[3][2], col:[3][3] }
+      function clipTrianglesAgainstConvexPoly(triangles, poly, projectPt, filterFn) {
+        const out = [];
+        // Ensure poly is CCW in (u, v)
+        let area = 0;
+        for (let i = 0; i < poly.length; i++) {
+          const a = poly[i];
+          const b = poly[(i + 1) % poly.length];
+          area += a.u * b.v - b.u * a.v;
+        }
+        const ccwPoly = area >= 0 ? poly : [...poly].reverse();
+
+        let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+        for (const p of ccwPoly) {
+          if (p.u < minU) minU = p.u;
+          if (p.u > maxU) maxU = p.u;
+          if (p.v < minV) minV = p.v;
+          if (p.v > maxV) maxV = p.v;
+        }
+
+        function interpVertex(va, vb, t) {
+          return {
+            pos: [lerp(va.pos[0], vb.pos[0], t), lerp(va.pos[1], vb.pos[1], t), lerp(va.pos[2], vb.pos[2], t)],
+            nrm: [lerp(va.nrm[0], vb.nrm[0], t), lerp(va.nrm[1], vb.nrm[1], t), lerp(va.nrm[2], vb.nrm[2], t)],
+            uv:  [lerp(va.uv[0],  vb.uv[0],  t), lerp(va.uv[1],  vb.uv[1],  t)],
+            col: [lerp(va.col[0], vb.col[0], t), lerp(va.col[1], vb.col[1], t), lerp(va.col[2], vb.col[2], t)],
+            u: lerp(va.u, vb.u, t),
+            v: lerp(va.v, vb.v, t),
+          };
+        }
+
+        for (const tri of triangles) {
+          if (!filterFn(tri)) {
+            out.push(tri);
+            continue;
+          }
+          const pts = [0, 1, 2].map((k) => {
+            const p2 = projectPt(tri.pos[k]);
+            return { pos: tri.pos[k], nrm: tri.nrm[k], uv: tri.uv[k], col: tri.col[k], u: p2.u, v: p2.v };
+          });
+          const tMinU = Math.min(pts[0].u, pts[1].u, pts[2].u);
+          const tMaxU = Math.max(pts[0].u, pts[1].u, pts[2].u);
+          const tMinV = Math.min(pts[0].v, pts[1].v, pts[2].v);
+          const tMaxV = Math.max(pts[0].v, pts[1].v, pts[2].v);
+          if (tMaxU < minU || tMinU > maxU || tMaxV < minV || tMinV > maxV) {
+            out.push(tri);
+            continue;
+          }
+
+          let insideList = [pts];
+          for (let ei = 0; ei < ccwPoly.length && insideList.length > 0; ei++) {
+            const a = ccwPoly[ei];
+            const b = ccwPoly[(ei + 1) % ccwPoly.length];
+            const du = b.u - a.u;
+            const dv = b.v - a.v;
+            const nx = -dv;
+            const ny = du;
+
+            const nextInside = [];
+            for (const polyVerts of insideList) {
+              const dists = polyVerts.map((p) => (p.u - a.u) * nx + (p.v - a.v) * ny);
+              const allOut = dists.every((d) => d <= 1e-5);
+              const allIn = dists.every((d) => d >= -1e-5);
+              if (allOut) {
+                // Keep outside triangle/poly directly
+                for (let k = 1; k < polyVerts.length - 1; k++) {
+                  out.push({
+                    pos: [polyVerts[0].pos, polyVerts[k].pos, polyVerts[k + 1].pos],
+                    nrm: [polyVerts[0].nrm, polyVerts[k].nrm, polyVerts[k + 1].nrm],
+                    uv:  [polyVerts[0].uv,  polyVerts[k].uv,  polyVerts[k + 1].uv],
+                    col: [polyVerts[0].col, polyVerts[k].col, polyVerts[k + 1].col],
+                  });
+                }
+                continue;
+              }
+              if (allIn) {
+                nextInside.push(polyVerts);
+                continue;
+              }
+              // Split polygon into outside (<=0) and inside (>=0)
+              const outVerts = [];
+              const inVerts = [];
+              for (let i = 0; i < polyVerts.length; i++) {
+                const j = (i + 1) % polyVerts.length;
+                const va = polyVerts[i];
+                const vb = polyVerts[j];
+                const da = dists[i];
+                const db = dists[j];
+                if (da <= 0) outVerts.push(va);
+                if (da >= 0) inVerts.push(va);
+                if ((da < 0 && db > 0) || (da > 0 && db < 0)) {
+                  const t = da / (da - db);
+                  const mid = interpVertex(va, vb, t);
+                  outVerts.push(mid);
+                  inVerts.push(mid);
+                }
+              }
+              if (outVerts.length >= 3) {
+                for (let k = 1; k < outVerts.length - 1; k++) {
+                  out.push({
+                    pos: [outVerts[0].pos, outVerts[k].pos, outVerts[k + 1].pos],
+                    nrm: [outVerts[0].nrm, outVerts[k].nrm, outVerts[k + 1].nrm],
+                    uv:  [outVerts[0].uv,  outVerts[k].uv,  outVerts[k + 1].uv],
+                    col: [outVerts[0].col, outVerts[k].col, outVerts[k + 1].col],
+                  });
+                }
+              }
+              if (inVerts.length >= 3) {
+                nextInside.push(inVerts);
+              }
+            }
+            insideList = nextInside;
+          }
+          // Remaining insideList polygons are completely inside the hole -> discarded!
+        }
+        return out;
+      }
+
+      function buildLoftedHull(windowDefs) {
+        const RINGS = 48; // 48 rings along length
+        const PTS = 28;   // 28 points per ring
+        const positions = [];
+        const uvs = [];
+        const colors = [];
+        const indices = [];
+
+        // Ring parameter theta in [0, 2*PI] where 0 = bottom (-Y), PI = top (+Y)
+        // Port (-X): theta in [0, PI]; Starboard (+X): theta in [PI, 2*PI]
+        for (let r = 0; r < RINGS; r++) {
+          const z = (r / (RINGS - 1)) * SPEC.SHIP_LENGTH;
+          const u = z / SPEC.SHIP_LENGTH;
+          for (let p = 0; p <= PTS; p++) {
+            const frac = p / PTS; // 0 = bottom -> 0.5 = top -> 1.0 = bottom
+            // Map theta so frac=0 -> PI (bottom), frac=0.25 -> 3PI/2 (left -X), frac=0.5 -> 2PI (top), frac=0.75 -> PI/2 (right +X)
+            const theta = Math.PI + frac * Math.PI * 2;
+            const pt = hullSurfacePoint(z, theta, HULL_STATIONS);
+            positions.push(pt.x, pt.y, pt.z);
+            // v maps [0, 1] seamlessly around full circumference matching 'hull_livery' texture
+            uvs.push(u, frac);
+
+            // Baked vertex AO: darker along belly underside & aft tail soot
+            const bellyAO = pt.y < 1.2 ? 0.68 : pt.y < 1.8 ? 0.85 : 1.0;
+            const aftAO = z > 22.0 ? 0.84 : 1.0;
+            const ao = Math.min(bellyAO, aftAO);
+            colors.push(ao, ao, ao);
+          }
+        }
+
+        const stride = PTS + 1;
+        for (let r = 0; r < RINGS - 1; r++) {
+          for (let p = 0; p < PTS; p++) {
+            const a = r * stride + p;
+            const b = (r + 1) * stride + p;
+            const c = (r + 1) * stride + (p + 1);
+            const d = r * stride + (p + 1);
+            // Outward winding (+X on starboard, -X on port, +Y on top, -Y on belly)
+            indices.push(a, b, d);
+            indices.push(b, c, d);
+          }
+        }
+
+        const baseGeo = new THREE.BufferGeometry();
+        baseGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+        baseGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+        baseGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+        baseGeo.setIndex(indices);
+        baseGeo.computeVertexNormals();
+
+        // Convert indexed geometry to non-indexed triangle list for exact window/canopy hole clipping
+        const posAttr = baseGeo.attributes.position;
+        const nrmAttr = baseGeo.attributes.normal;
+        const uvAttr = baseGeo.attributes.uv;
+        const colAttr = baseGeo.attributes.color;
+        const idxAttr = baseGeo.index;
+
+        let triangles = [];
+        for (let i = 0; i < idxAttr.count; i += 3) {
+          const i0 = idxAttr.getX(i);
+          const i1 = idxAttr.getX(i + 1);
+          const i2 = idxAttr.getX(i + 2);
+          triangles.push({
+            pos: [
+              [posAttr.getX(i0), posAttr.getY(i0), posAttr.getZ(i0)],
+              [posAttr.getX(i1), posAttr.getY(i1), posAttr.getZ(i1)],
+              [posAttr.getX(i2), posAttr.getY(i2), posAttr.getZ(i2)],
+            ],
+            nrm: [
+              [nrmAttr.getX(i0), nrmAttr.getY(i0), nrmAttr.getZ(i0)],
+              [nrmAttr.getX(i1), nrmAttr.getY(i1), nrmAttr.getZ(i1)],
+              [nrmAttr.getX(i2), nrmAttr.getY(i2), nrmAttr.getZ(i2)],
+            ],
+            uv: [
+              [uvAttr.getX(i0), uvAttr.getY(i0)],
+              [uvAttr.getX(i1), uvAttr.getY(i1)],
+              [uvAttr.getX(i2), uvAttr.getY(i2)],
+            ],
+            col: [
+              [colAttr.getX(i0), colAttr.getY(i0), colAttr.getZ(i0)],
+              [colAttr.getX(i1), colAttr.getY(i1), colAttr.getZ(i1)],
+              [colAttr.getX(i2), colAttr.getY(i2), colAttr.getZ(i2)],
+            ],
+          });
+        }
+        baseGeo.dispose();
+
+        // Carve exact window openings from makeWindow() outlines
+        for (const win of windowDefs) {
+          const polyUV = win.hullPolyZY.map((pt) => ({ u: pt.z, v: pt.y }));
+          const sign = win.side === 'left' ? -1 : 1;
+          triangles = clipTrianglesAgainstConvexPoly(
+            triangles,
+            polyUV,
+            (p) => ({ u: p[2], v: p[1] }),
+            (tri) => {
+              const cx = (tri.pos[0][0] + tri.pos[1][0] + tri.pos[2][0]) / 3;
+              return sign < 0 ? cx < -0.25 : cx > 0.25;
+            }
+          );
+        }
+
+        // Carve bubble canopy opening over the cockpit (z=3.15..7.75, top surface)
+        const canopyPoly = [];
+        const cPts = 14;
+        for (let i = 0; i < cPts; i++) {
+          const ang = (i / cPts) * Math.PI * 2;
+          const zMid = (SPEC.CANOPY.zMin + SPEC.CANOPY.zMax) * 0.5;
+          const zRad = (SPEC.CANOPY.zMax - SPEC.CANOPY.zMin) * 0.5;
+          const u = zMid + Math.cos(ang) * zRad;
+          const v = Math.sin(ang) * SPEC.CANOPY.halfWidthMax * (1 - 0.18 * Math.cos(ang));
+          canopyPoly.push({ u, v });
+        }
+        triangles = clipTrianglesAgainstConvexPoly(
+          triangles,
+          canopyPoly,
+          (p) => ({ u: p[2], v: p[0] }),
+          (tri) => {
+            const cy = (tri.pos[0][1] + tri.pos[1][1] + tri.pos[2][1]) / 3;
+            const cz = (tri.pos[0][2] + tri.pos[1][2] + tri.pos[2][2]) / 3;
+            return cy > hullCenterY(cz) + 0.15;
+          }
+        );
+
+        // Build final ONE smooth lofted BufferGeometry
+        const outPos = new Float32Array(triangles.length * 9);
+        const outNrm = new Float32Array(triangles.length * 9);
+        const outUv = new Float32Array(triangles.length * 6);
+        const outCol = new Float32Array(triangles.length * 9);
+        for (let ti = 0; ti < triangles.length; ti++) {
+          const tri = triangles[ti];
+          for (let k = 0; k < 3; k++) {
+            const vIdx = ti * 3 + k;
+            outPos[vIdx * 3] = tri.pos[k][0];
+            outPos[vIdx * 3 + 1] = tri.pos[k][1];
+            outPos[vIdx * 3 + 2] = tri.pos[k][2];
+            outNrm[vIdx * 3] = tri.nrm[k][0];
+            outNrm[vIdx * 3 + 1] = tri.nrm[k][1];
+            outNrm[vIdx * 3 + 2] = tri.nrm[k][2];
+            outUv[vIdx * 2] = tri.uv[k][0];
+            outUv[vIdx * 2 + 1] = tri.uv[k][1];
+            outCol[vIdx * 3] = tri.col[k][0];
+            outCol[vIdx * 3 + 1] = tri.col[k][1];
+            outCol[vIdx * 3 + 2] = tri.col[k][2];
+          }
+        }
+
+        const hullGeo = new THREE.BufferGeometry();
+        hullGeo.setAttribute('position', new THREE.BufferAttribute(outPos, 3));
+        hullGeo.setAttribute('normal', new THREE.BufferAttribute(outNrm, 3));
+        hullGeo.setAttribute('uv', new THREE.BufferAttribute(outUv, 2));
+        hullGeo.setAttribute('color', new THREE.BufferAttribute(outCol, 3));
+
+        const hullMat = applyPs1Material(
+          new THREE.MeshStandardMaterial({
+            map: makeTexture('hull_livery', 256, 101, { clamp: true }),
+            roughness: 0.62,
+            metalness: 0.18,
+            vertexColors: true,
+          })
+        );
+        const hullMesh = new THREE.Mesh(hullGeo, hullMat);
+        hullMesh.name = 'HULL_OUTER_SKIN';
+        shipGroup.add(hullMesh);
+
+        // Flat rear transom face at z=26 around the 2.2m x 2.4m ramp opening
+        const rearShape = new THREE.Shape();
+        const rearPts = 28;
+        for (let i = 0; i < rearPts; i++) {
+          const theta = (i / rearPts) * Math.PI * 2;
+          const pt = hullSurfacePoint(SPEC.SHIP_LENGTH, theta, HULL_STATIONS);
+          if (i === 0) rearShape.moveTo(pt.x, pt.y);
+          else rearShape.lineTo(pt.x, pt.y);
+        }
+        rearShape.closePath();
+        const rampHole = new THREE.Path();
+        const rw = SPEC.ZONES.RAMP_AREA.openingW * 0.5;
+        const ry0 = SPEC.FLOOR_Y;
+        const ry1 = SPEC.FLOOR_Y + SPEC.ZONES.RAMP_AREA.openingH;
+        rampHole.moveTo(-rw, ry0);
+        rampHole.lineTo(-rw, ry1);
+        rampHole.lineTo(rw, ry1);
+        rampHole.lineTo(rw, ry0);
+        rampHole.closePath();
+        rearShape.holes.push(rampHole);
+
+        const rearGeo = new THREE.ShapeGeometry(rearShape);
+        scaleWallUVs(rearGeo, 0.45);
+        applyVertexAO(rearGeo, (_x, y) => (y < 1.2 ? 0.65 : 0.85));
+        const rearMat = applyPs1Material(
+          new THREE.MeshStandardMaterial({
+            map: makeTexture('metal_panel', 128, 202, { tint: [185, 178, 162] }),
+            roughness: 0.65,
+            metalness: 0.2,
+            vertexColors: true,
+          })
+        );
+        const rearFace = new THREE.Mesh(rearGeo, rearMat);
+        rearFace.name = 'HULL_REAR_TRANSOM';
+        rearFace.position.z = SPEC.SHIP_LENGTH;
+        shipGroup.add(rearFace);
+
+        return hullMesh;
+      }
+
+      // =========================================================================
+      // [STAGE 2+ PLACEHOLDERS] — Wings, Nacelles, Tail Fins, Landing Legs, Canopy
+      // Clearly marked placeholders; full hero geometry arrives in Stage 2+.
+      // =========================================================================
+      function buildHullPlaceholders() {
+        const phGroup = new THREE.Group();
+        phGroup.name = 'STAGE2_PLACEHOLDERS';
+
+        const hullCreamMat = applyPs1Material(
+          new THREE.MeshStandardMaterial({
+            map: makeTexture('metal_panel', 128, 303, { tint: [216, 207, 188] }),
+            roughness: 0.62,
+            metalness: 0.18,
+            vertexColors: true,
+          })
+        );
+        const darkMetalMat = applyPs1Material(
+          new THREE.MeshStandardMaterial({
+            map: makeTexture('metal_dark', 128, 304),
+            roughness: 0.52,
+            metalness: 0.48,
+            vertexColors: true,
+          })
+        );
+        const accentMat = applyPs1Material(
+          new THREE.MeshStandardMaterial({
+            map: makeTexture('metal_panel', 64, 305, { tint: [195, 75, 32] }),
+            roughness: 0.6,
+            metalness: 0.2,
+          })
+        );
+
+        // [STAGE 2+ PLACEHOLDER: Swept Stub Wings]
+        for (const side of [-1, 1]) {
+          const wingShape = new THREE.Shape();
+          wingShape.moveTo(0, 0);
+          wingShape.lineTo(4.2, -2.1);
+          wingShape.lineTo(4.2, -3.2);
+          wingShape.lineTo(0, -4.4);
+          wingShape.closePath();
+          const wingGeo = new THREE.ExtrudeGeometry(wingShape, { depth: 0.18, bevelEnabled: true, bevelSize: 0.04, bevelThickness: 0.04, bevelSegments: 1 });
+          wingGeo.rotateX(Math.PI / 2);
+          if (side < 0) wingGeo.scale(-1, 1, 1);
+          scaleWallUVs(wingGeo, 0.4);
+          applyVertexAO(wingGeo, (x) => (Math.abs(x) < 0.8 ? 0.68 : 0.96));
+          const wing = new THREE.Mesh(wingGeo, hullCreamMat);
+          wing.name = `PLACEHOLDER_WING_${side < 0 ? 'L' : 'R'}`;
+          wing.position.set(side * 2.25, 1.55, 14.2);
+          wing.rotation.z = side * -0.14; // slight anhedral droop matching front drawing
+          phGroup.add(wing);
+        }
+
+        // [STAGE 2+ PLACEHOLDER: Twin Engine Nacelles on Tail]
+        for (const side of [-1, 1]) {
+          const nacGroup = new THREE.Group();
+          nacGroup.name = `PLACEHOLDER_NACELLE_${side < 0 ? 'L' : 'R'}`;
+          nacGroup.position.set(side * 2.45, 2.35, 21.8);
+
+          const bodyGeo = new THREE.CylinderGeometry(0.86, 0.94, 5.2, 12);
+          bodyGeo.rotateX(Math.PI / 2);
+          applyVertexAO(bodyGeo, (_x, y) => (y < 0 ? 0.72 : 0.98));
+          const body = new THREE.Mesh(bodyGeo, hullCreamMat);
+          nacGroup.add(body);
+
+          const intakeGeo = new THREE.CylinderGeometry(0.76, 0.86, 0.55, 12);
+          intakeGeo.rotateX(Math.PI / 2);
+          const intake = new THREE.Mesh(intakeGeo, darkMetalMat);
+          intake.position.z = -2.8;
+          nacGroup.add(intake);
+
+          const nozzleGeo = new THREE.CylinderGeometry(0.68, 0.82, 0.9, 12);
+          nozzleGeo.rotateX(Math.PI / 2);
+          const nozzle = new THREE.Mesh(nozzleGeo, darkMetalMat);
+          nozzle.position.z = 2.95;
+          nacGroup.add(nozzle);
+
+          const stripeBandGeo = new THREE.CylinderGeometry(0.955, 0.955, 0.7, 12);
+          stripeBandGeo.rotateX(Math.PI / 2);
+          const stripeBand = new THREE.Mesh(stripeBandGeo, accentMat);
+          stripeBand.position.z = -1.2;
+          nacGroup.add(stripeBand);
+
+          phGroup.add(nacGroup);
+        }
+
+        // [STAGE 2+ PLACEHOLDER: Twin Canted Tail Fins]
+        for (const side of [-1, 1]) {
+          const finShape = new THREE.Shape();
+          finShape.moveTo(0, 0);
+          finShape.lineTo(3.2, 0);
+          finShape.lineTo(4.1, 2.1);
+          finShape.lineTo(2.4, 2.1);
+          finShape.closePath();
+          const finGeo = new THREE.ExtrudeGeometry(finShape, { depth: 0.12, bevelEnabled: false });
+          finGeo.rotateY(Math.PI / 2);
+          scaleWallUVs(finGeo, 0.5);
+          applyVertexAO(finGeo, (_x, y) => (y < 0.4 ? 0.7 : 0.98));
+          const fin = new THREE.Mesh(finGeo, hullCreamMat);
+          fin.name = `PLACEHOLDER_TAIL_FIN_${side < 0 ? 'L' : 'R'}`;
+          fin.position.set(side * 1.4, 3.6, 23.6);
+          fin.rotation.z = side * -0.44;
+          phGroup.add(fin);
+        }
+
+        // [STAGE 2+ PLACEHOLDER: Splayed Landing Legs & Skids]
+        const legSpecs = [
+          { name: 'NOSE', x: 0, z: 4.5, splayX: 0, padW: 0.55 },
+          { name: 'MAIN_L', x: -1.75, z: 16.5, splayX: -0.55, padW: 0.65 },
+          { name: 'MAIN_R', x: 1.75, z: 16.5, splayX: 0.55, padW: 0.65 },
+        ];
+        for (const ls of legSpecs) {
+          const legGroup = new THREE.Group();
+          legGroup.name = `PLACEHOLDER_LEG_${ls.name}`;
+          const strutGeo = new THREE.CylinderGeometry(0.08, 0.08, 1.35, 8);
+          const strut = new THREE.Mesh(strutGeo, darkMetalMat);
+          strut.position.set(ls.x + ls.splayX * 0.5, 0.05, ls.z);
+          strut.rotation.z = Math.atan2(ls.splayX, 1.2);
+          legGroup.add(strut);
+
+          const skidGeo = new THREE.BoxGeometry(ls.padW, 0.12, 1.35);
+          const skid = new THREE.Mesh(skidGeo, darkMetalMat);
+          skid.position.set(ls.x + ls.splayX, -0.62, ls.z);
+          legGroup.add(skid);
+          phGroup.add(legGroup);
+        }
+
+        // [STAGE 2+ PLACEHOLDER: Bubble Canopy Glass + Frame Ribs over Cockpit]
+        const canopyGroup = new THREE.Group();
+        canopyGroup.name = 'PLACEHOLDER_CANOPY';
+        const cLen = SPEC.CANOPY.zMax - SPEC.CANOPY.zMin;
+        const cMidZ = (SPEC.CANOPY.zMin + SPEC.CANOPY.zMax) * 0.5;
+        const canopyBaseY = hullCenterY(cMidZ) + sampleHullStation(cMidZ, HULL_STATIONS).h * 0.44;
+        const domeGeo = new THREE.SphereGeometry(1, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.52);
+        domeGeo.scale(SPEC.CANOPY.halfWidthMax * 0.96, 0.74, cLen * 0.5);
+        const domeMat = applyPs1Material(
+          new THREE.MeshStandardMaterial({
+            map: makeTexture('glass_scratched', 128, 99, { clamp: true }),
+            color: 0xaad4e8,
+            transparent: true,
+            opacity: 0.28,
+            roughness: 0.14,
+            metalness: 0.12,
+            emissive: new THREE.Color(0xffe0a0),
+            emissiveIntensity: 0.04,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+          })
+        );
+        windowGlassMaterials.push(domeMat);
+        const dome = new THREE.Mesh(domeGeo, domeMat);
+        dome.position.set(0, canopyBaseY, cMidZ);
+        dome.renderOrder = 5;
+        canopyGroup.add(dome);
+
+        // Canopy perimeter rim & central arch ribs
+        const rimGeo = new THREE.TorusGeometry(1, 0.045, 6, 18);
+        rimGeo.rotateX(Math.PI / 2);
+        rimGeo.scale(SPEC.CANOPY.halfWidthMax, 1.0, cLen * 0.5);
+        const rim = new THREE.Mesh(rimGeo, darkMetalMat);
+        rim.position.set(0, canopyBaseY, cMidZ);
+        canopyGroup.add(rim);
+
+        for (const ribZ of [cMidZ - 0.85, cMidZ + 0.85]) {
+          const ribGeo = new THREE.TorusGeometry(0.98, 0.04, 6, 12, Math.PI);
+          ribGeo.scale(1.0, 0.76, 1.0);
+          const rib = new THREE.Mesh(ribGeo, darkMetalMat);
+          rib.position.set(0, canopyBaseY, ribZ);
+          canopyGroup.add(rib);
+        }
+        phGroup.add(canopyGroup);
+
+        shipGroup.add(phGroup);
+      }
+
+      // =========================================================================
+      // 6. INTERIOR_SHELLS — Watertight Cockpit, Main Room, Ramp Area, Pipes, Doors
+      // =========================================================================
+      const solidColliders = []; // AABB colliders for player capsule collision
+      const interactables = [];  // Registered interactive objects (Stage 1 + Stage 2+)
+      const doorState = {
+        openAmount: 0, // 0 = closed, 1 = open
+        targetOpen: 0,
+        mesh: null,
+        collider: null,
+      };
+
+      function addStaticCollider(minX, maxX, minZ, maxZ, active = true) {
+        const col = { minX, maxX, minZ, maxZ, active };
+        solidColliders.push(col);
+        return col;
+      }
+
+      function buildInteriorShells() {
+        const interiorGroup = new THREE.Group();
+        interiorGroup.name = 'INTERIOR_SHELLS';
+        shipGroup.add(interiorGroup);
+
+        const wallMat = applyPs1Material(
+          new THREE.MeshStandardMaterial({
+            map: makeTexture('metal_panel', 128, 11, { tint: [188, 180, 162] }),
+            roughness: 0.72,
+            metalness: 0.18,
+            vertexColors: true,
+          })
+        );
+        const darkMetalMat = applyPs1Material(
+          new THREE.MeshStandardMaterial({
+            map: makeTexture('metal_dark', 128, 22),
+            roughness: 0.55,
+            metalness: 0.45,
+            vertexColors: true,
+          })
+        );
+        const floorMat = applyPs1Material(
+          new THREE.MeshStandardMaterial({
+            map: makeTexture('floor_grating', 128, 33),
+            roughness: 0.78,
+            metalness: 0.3,
+            vertexColors: true,
+          })
+        );
+        const hazardMat = applyPs1Material(
+          new THREE.MeshStandardMaterial({
+            map: makeTexture('hazard_stripes', 128, 44),
+            roughness: 0.7,
+            metalness: 0.2,
+            vertexColors: true,
+          })
+        );
+        const padMat = applyPs1Material(
+          new THREE.MeshStandardMaterial({
+            map: makeTexture('quilted_pad', 128, 55),
+            roughness: 0.85,
+            metalness: 0.05,
+            vertexColors: true,
+          })
+        );
+        const pipeMat = applyPs1Material(
+          new THREE.MeshStandardMaterial({
+            map: makeTexture('pipe_metal', 128, 66, { tint: [108, 102, 92] }),
+            roughness: 0.5,
+            metalness: 0.55,
+            vertexColors: true,
+          })
+        );
+        const copperPipeMat = applyPs1Material(
+          new THREE.MeshStandardMaterial({
+            map: makeTexture('pipe_metal', 128, 67, { tint: [148, 92, 62] }),
+            roughness: 0.45,
+            metalness: 0.6,
+            vertexColors: true,
+          })
+        );
+        const cableMat = applyPs1Material(
+          new THREE.MeshStandardMaterial({
+            map: makeTexture('metal_dark', 64, 68),
+            roughness: 0.85,
+            metalness: 0.1,
+            vertexColors: true,
+          })
+        );
+
+        // Create all windows first using the single reusable makeWindow()
+        const windowInstances = SPEC.WINDOWS.map((wSpec) => {
+          const zone = wSpec.room === 'MAIN_ROOM' ? SPEC.ZONES.MAIN_ROOM : SPEC.ZONES.COCKPIT;
+          const halfW = zoneHalfWidthAt(zone, wSpec.z);
+          const xInner = wSpec.side === 'left' ? -halfW : halfW;
+          const hullSt = sampleHullStation(wSpec.z, HULL_STATIONS);
+          const wallThick = Math.max(0.28, hullSt.w * 0.5 - halfW);
+          let tiltY = 0;
+          if (wSpec.room === 'COCKPIT') {
+            tiltY = Math.atan2(
+              (zone.widthEnd - zone.widthStart) * 0.5,
+              zone.zMax - zone.zMin
+            );
+          }
+          const win = makeWindow(wSpec.shape, wSpec.width, wSpec.height, wallThick, {
+            id: wSpec.id,
+            z: wSpec.z,
+            y: wSpec.y,
+            side: wSpec.side,
+            xInner,
+            tiltY,
+          });
+          interiorGroup.add(win.group);
+          return { ...win, spec: wSpec };
+        });
+
+        // ---------------------------------------------------------------------
+        // A. MAIN ROOM SHELL (z = 8.3 .. 21.0, width = 3.8, height = 2.7)
+        // ---------------------------------------------------------------------
+        const mr = SPEC.ZONES.MAIN_ROOM;
+        const mrHW = mr.widthStart * 0.5; // 1.9
+        const mrY0 = mr.yFloor;           // 0.9
+        const mrY1 = mrY0 + mr.height;    // 3.6
+        const mrLen = mr.zMax - mr.zMin;  // 12.7
+
+        // Main Room Floor
+        const mrFloorGeo = new THREE.BoxGeometry(mr.widthStart, 0.18, mrLen, 8, 1, 14);
+        scaleWallUVs(mrFloorGeo, 0.8);
+        applyVertexAO(mrFloorGeo, (x, _y, z) => {
+          const edgeX = Math.abs(x) > 1.55 ? 0.62 : 0.96;
+          const edgeZ = Math.abs(z) > 5.8 ? 0.74 : 1.0;
+          return edgeX * edgeZ;
+        });
+        const mrFloor = new THREE.Mesh(mrFloorGeo, floorMat);
+        mrFloor.name = 'MAIN_ROOM_FLOOR';
+        mrFloor.position.set(0, mrY0 - 0.09, (mr.zMin + mr.zMax) * 0.5);
+        interiorGroup.add(mrFloor);
+
+        // Recessed Floor Hatch Frame at z = 13.0 (offset +0.012m on Y to avoid Z-fighting)
+        const hatchOuter = new THREE.Shape();
+        hatchOuter.moveTo(-0.55, -0.55); hatchOuter.lineTo(0.55, -0.55);
+        hatchOuter.lineTo(0.55, 0.55); hatchOuter.lineTo(-0.55, 0.55); hatchOuter.closePath();
+        const hatchGeo = new THREE.ExtrudeGeometry(hatchOuter, { depth: 0.02, bevelEnabled: true, bevelSize: 0.02, bevelThickness: 0.015, bevelSegments: 1 });
+        hatchGeo.rotateX(Math.PI / 2);
+        scaleWallUVs(hatchGeo, 1.1);
+        applyVertexAO(hatchGeo, () => 0.82);
+        const hatchMesh = new THREE.Mesh(hatchGeo, darkMetalMat);
+        hatchMesh.name = 'MAIN_ROOM_FLOOR_HATCH';
+        hatchMesh.position.set(0, mrY0 + 0.022, mr.hatchZ);
+        interiorGroup.add(hatchMesh);
+
+        // Hazard Stripe Thresholds (cockpit door threshold z=8.45 and ramp threshold z=20.85)
+        for (const [hName, hz, hw] of [['HAZARD_FWD', 8.50, 1.4], ['HAZARD_AFT', 20.85, 3.6]]) {
+          const hzGeo = new THREE.BoxGeometry(hw, 0.015, 0.34);
+          scaleWallUVs(hzGeo, 1.5);
+          applyVertexAO(hzGeo, () => 0.9);
+          const hzMesh = new THREE.Mesh(hzGeo, hazardMat);
+          hzMesh.name = hName;
+          hzMesh.position.set(0, mrY0 + 0.01, hz);
+          interiorGroup.add(hzMesh);
+        }
+
+        // Main Room Ceiling
+        const mrCeilGeo = new THREE.BoxGeometry(mr.widthStart, 0.16, mrLen, 6, 1, 12);
+        scaleWallUVs(mrCeilGeo, 0.6);
+        applyVertexAO(mrCeilGeo, (x) => (Math.abs(x) > 1.5 ? 0.65 : 0.95));
+        const mrCeil = new THREE.Mesh(mrCeilGeo, wallMat);
+        mrCeil.name = 'MAIN_ROOM_CEILING';
+        mrCeil.position.set(0, mrY1 + 0.08, (mr.zMin + mr.zMax) * 0.5);
+        interiorGroup.add(mrCeil);
+
+        // Main Room Left & Right Walls with exact window cutouts
+        for (const side of ['left', 'right']) {
+          const isLeft = side === 'left';
+          const wallShape = new THREE.Shape();
+          if (isLeft) {
+            wallShape.moveTo(mr.zMin, mrY0);
+            wallShape.lineTo(mr.zMax, mrY0);
+            wallShape.lineTo(mr.zMax, mrY1);
+            wallShape.lineTo(mr.zMin, mrY1);
+          } else {
+            wallShape.moveTo(-mr.zMax, mrY0);
+            wallShape.lineTo(-mr.zMin, mrY0);
+            wallShape.lineTo(-mr.zMin, mrY1);
+            wallShape.lineTo(-mr.zMax, mrY1);
+          }
+          wallShape.closePath();
+
+          for (const win of windowInstances) {
+            if (win.spec.room === 'MAIN_ROOM' && win.spec.side === side) {
+              win.addHoleToWallShape(wallShape, !isLeft);
+            }
+          }
+
+          const wallGeo = new THREE.ExtrudeGeometry(wallShape, { depth: 0.30, bevelEnabled: false });
+          scaleWallUVs(wallGeo, 0.45);
+          applyVertexAO(wallGeo, (_x, y) => {
+            if (y < mrY0 + 0.25) return 0.62;
+            if (y > mrY1 - 0.25) return 0.65;
+            return 0.96;
+          });
+          const wallMesh = new THREE.Mesh(wallGeo, wallMat);
+          wallMesh.name = `MAIN_ROOM_WALL_${side.toUpperCase()}`;
+          wallMesh.position.x = isLeft ? -mrHW : mrHW;
+          wallMesh.rotation.y = isLeft ? -Math.PI / 2 : Math.PI / 2;
+          interiorGroup.add(wallMesh);
+        }
+
+        // Quilted Upper Shoulder Pads + Structural Rib Arches in Main Room (matching interior reference)
+        for (const ribZ of [8.5, 11.6, 14.8, 17.9, 20.8]) {
+          const archShape = new THREE.Shape();
+          archShape.moveTo(-mrHW, mrY0);
+          archShape.lineTo(-mrHW, mrY1);
+          archShape.lineTo(mrHW, mrY1);
+          archShape.lineTo(mrHW, mrY0);
+          archShape.lineTo(mrHW - 0.14, mrY0);
+          archShape.lineTo(mrHW - 0.14, mrY1 - 0.48);
+          archShape.lineTo(mrHW - 0.48, mrY1 - 0.14);
+          archShape.lineTo(-mrHW + 0.48, mrY1 - 0.14);
+          archShape.lineTo(-mrHW + 0.14, mrY1 - 0.48);
+          archShape.lineTo(-mrHW + 0.14, mrY0);
+          archShape.closePath();
+          const archGeo = new THREE.ExtrudeGeometry(archShape, { depth: 0.18, bevelEnabled: true, bevelSize: 0.015, bevelThickness: 0.015, bevelSegments: 1 });
+          scaleWallUVs(archGeo, 0.7);
+          applyVertexAO(archGeo, (x, y) => (y < 1.2 || Math.abs(x) > 1.7 ? 0.66 : 0.9));
+          const archMesh = new THREE.Mesh(archGeo, wallMat);
+          archMesh.name = `MAIN_ROOM_RIB_${ribZ}`;
+          archMesh.position.set(0, 0, ribZ - 0.09);
+          interiorGroup.add(archMesh);
+        }
+
+        // Quilted shoulder insulation strips along upper left/right corners (flush inside corner)
+        for (const side of [-1, 1]) {
+          const padGeo = new THREE.BoxGeometry(0.18, 0.18, mrLen - 0.5);
+          scaleWallUVs(padGeo, 0.8);
+          applyVertexAO(padGeo, () => 0.84);
+          const pad = new THREE.Mesh(padGeo, padMat);
+          pad.name = `MAIN_ROOM_QUILTED_${side < 0 ? 'L' : 'R'}`;
+          pad.position.set(side * (mrHW - 0.18), mrY1 - 0.18, (mr.zMin + mr.zMax) * 0.5);
+          pad.rotation.z = side * (Math.PI / 4);
+          interiorGroup.add(pad);
+        }
+
+        // Ceiling Pipe Bundles & Cable Loops in Main Room
+        for (const side of [-1, 1]) {
+          for (let p = 0; p < 3; p++) {
+            const pipeGeo = new THREE.CylinderGeometry(0.038, 0.038, mrLen - 0.3, 8);
+            pipeGeo.rotateX(Math.PI / 2);
+            applyVertexAO(pipeGeo, () => 0.85);
+            const pMesh = new THREE.Mesh(pipeGeo, p === 1 ? copperPipeMat : pipeMat);
+            pMesh.name = `CEILING_PIPE_${side < 0 ? 'L' : 'R'}_${p}`;
+            pMesh.position.set(side * (1.28 - p * 0.11), mrY1 - 0.09, (mr.zMin + mr.zMax) * 0.5);
+            interiorGroup.add(pMesh);
+          }
+          // Pipe joint collars
+          for (let cz = 9.5; cz <= 20.0; cz += 2.1) {
+            const collarGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.09, 8);
+            collarGeo.rotateX(Math.PI / 2);
+            const collar = new THREE.Mesh(collarGeo, darkMetalMat);
+            collar.name = `PIPE_COLLAR_${side < 0 ? 'L' : 'R'}_${cz}`;
+            collar.position.set(side * 1.17, mrY1 - 0.09, cz);
+            interiorGroup.add(collar);
+          }
+          // Drooping cable loops along ceiling shoulder
+          for (let lz = 9.2; lz < 19.5; lz += 3.2) {
+            const curve = new THREE.CatmullRomCurve3([
+              new THREE.Vector3(side * 1.48, mrY1 - 0.14, lz),
+              new THREE.Vector3(side * 1.54, mrY1 - 0.32, lz + 0.65),
+              new THREE.Vector3(side * 1.48, mrY1 - 0.14, lz + 1.30),
+            ]);
+            const tubeGeo = new THREE.TubeGeometry(curve, 10, 0.018, 6, false);
+            applyVertexAO(tubeGeo, () => 0.72);
+            const cable = new THREE.Mesh(tubeGeo, cableMat);
+            cable.name = `CABLE_LOOP_${side < 0 ? 'L' : 'R'}_${lz}`;
+            interiorGroup.add(cable);
+          }
+        }
+
+        // Main Room wall colliders
+        addStaticCollider(-mrHW - 0.3, -mrHW, mr.zMin, mr.zMax);
+        addStaticCollider(mrHW, mrHW + 0.3, mr.zMin, mr.zMax);
+
+        // ---------------------------------------------------------------------
+        // B. COCKPIT BULKHEAD & SLIDING DOOR (z = 8.0 .. 8.3)
+        // ---------------------------------------------------------------------
+        const cd = SPEC.ZONES.COCKPIT_DOOR; // z=8.0, thickness=0.30, width=1.0, height=2.0
+        const bhShape = new THREE.Shape();
+        bhShape.moveTo(-mrHW, mrY0);
+        bhShape.lineTo(mrHW, mrY0);
+        bhShape.lineTo(mrHW, mrY1);
+        bhShape.lineTo(-mrHW, mrY1);
+        bhShape.closePath();
+
+        // Doorway cutout (1.0m wide x 2.0m tall with chamfered top corners)
+        const dw = cd.width * 0.5; // 0.5
+        const dy0 = mrY0;
+        const dy1 = mrY0 + cd.height; // 2.9
+        const ch = 0.14;
+        const doorHole = new THREE.Path();
+        doorHole.moveTo(-dw, dy0);
+        doorHole.lineTo(-dw, dy1 - ch);
+        doorHole.lineTo(-dw + ch, dy1);
+        doorHole.lineTo(dw - ch, dy1);
+        doorHole.lineTo(dw, dy1 - ch);
+        doorHole.lineTo(dw, dy0);
+        doorHole.closePath();
+        bhShape.holes.push(doorHole);
+
+        const bhGeo = new THREE.ExtrudeGeometry(bhShape, { depth: cd.thickness, bevelEnabled: false });
+        scaleWallUVs(bhGeo, 0.5);
+        applyVertexAO(bhGeo, (x, y) => {
+          const nearFloor = y < mrY0 + 0.25 ? 0.64 : 1.0;
+          const nearCorner = Math.abs(x) > 1.6 ? 0.72 : 1.0;
+          return nearFloor * nearCorner;
+        });
+        const bulkheadMesh = new THREE.Mesh(bhGeo, wallMat);
+        bulkheadMesh.name = 'COCKPIT_BULKHEAD';
+        bulkheadMesh.position.set(0, 0, cd.z);
+        interiorGroup.add(bulkheadMesh);
+
+        // Doorway beveled metal frame
+        const dfShape = new THREE.Shape();
+        dfShape.moveTo(-dw - 0.11, dy0);
+        dfShape.lineTo(-dw - 0.11, dy1 + 0.11);
+        dfShape.lineTo(dw + 0.11, dy1 + 0.11);
+        dfShape.lineTo(dw + 0.11, dy0);
+        dfShape.lineTo(dw, dy0);
+        dfShape.lineTo(dw, dy1 - ch);
+        dfShape.lineTo(dw - ch, dy1);
+        dfShape.lineTo(-dw + ch, dy1);
+        dfShape.lineTo(-dw, dy1 - ch);
+        dfShape.lineTo(-dw, dy0);
+        dfShape.closePath();
+        const dfGeo = new THREE.ExtrudeGeometry(dfShape, { depth: cd.thickness + 0.06, bevelEnabled: true, bevelSize: 0.015, bevelThickness: 0.015, bevelSegments: 1 });
+        scaleWallUVs(dfGeo, 1.2);
+        applyVertexAO(dfGeo, () => 0.82);
+        const dfMesh = new THREE.Mesh(dfGeo, darkMetalMat);
+        dfMesh.name = 'COCKPIT_DOOR_FRAME';
+        dfMesh.position.set(0, 0, cd.z - 0.03);
+        interiorGroup.add(dfMesh);
+
+        // Bulkhead doorway jamb colliders (left & right of doorway opening)
+        addStaticCollider(-mrHW, -dw, cd.z - 0.02, cd.z + cd.thickness + 0.02);
+        addStaticCollider(dw, mrHW, cd.z - 0.02, cd.z + cd.thickness + 0.02);
+
+        // Sliding Cockpit Door (interactable with E)
+        const doorGroup = new THREE.Group();
+        doorGroup.name = 'COCKPIT_SLIDING_DOOR_GROUP';
+        doorGroup.position.set(0, mrY0, cd.z + cd.thickness * 0.5);
+
+        const doorPanelGeo = new THREE.BoxGeometry(cd.width + 0.06, cd.height + 0.02, 0.09);
+        scaleWallUVs(doorPanelGeo, 0.9);
+        applyVertexAO(doorPanelGeo, (_x, y) => (y < -0.7 ? 0.72 : 0.96));
+        const doorPanel = new THREE.Mesh(doorPanelGeo, wallMat);
+        doorPanel.name = 'COCKPIT_DOOR_PANEL';
+        doorPanel.position.y = cd.height * 0.5;
+        doorPanel.userData.interactableId = 'cockpit_door';
+        doorGroup.add(doorPanel);
+
+        // Reinforced door handle & dark trim band
+        const doorHandleGeo = new THREE.BoxGeometry(0.14, 0.28, 0.14);
+        const doorHandle = new THREE.Mesh(doorHandleGeo, darkMetalMat);
+        doorHandle.position.set(-0.34, 1.02, 0);
+        doorHandle.userData.interactableId = 'cockpit_door';
+        doorGroup.add(doorHandle);
+
+        const doorWindowGeo = new THREE.BoxGeometry(0.32, 0.42, 0.11);
+        const doorWindowMat = applyPs1Material(
+          new THREE.MeshStandardMaterial({
+            map: makeTexture('glass_scratched', 64, 150, { clamp: true }),
+            color: 0x99ccdd,
+            transparent: true,
+            opacity: 0.42,
+            roughness: 0.2,
+          })
+        );
+        const doorWindow = new THREE.Mesh(doorWindowGeo, doorWindowMat);
+        doorWindow.position.set(0, 1.46, 0);
+        doorWindow.userData.interactableId = 'cockpit_door';
+        doorGroup.add(doorWindow);
+
+        interiorGroup.add(doorGroup);
+        doorState.mesh = doorGroup;
+        doorState.collider = addStaticCollider(-dw, dw, cd.z + 0.04, cd.z + cd.thickness - 0.04, true);
+
+        interactables.push({
+          id: 'cockpit_door',
+          meshes: [doorPanel, doorHandle, doorWindow],
+          getPrompt: () => (doorState.targetOpen > 0.5 ? '[E] Close Cockpit Door' : '[E] Open Cockpit Door'),
+          onInteract: () => {
+            doorState.targetOpen = doorState.targetOpen > 0.5 ? 0 : 1;
+          },
+        });
+
+        // ---------------------------------------------------------------------
+        // C. COCKPIT SHELL (z = 2.8 .. 8.0, width 2.6..3.2, height 2.3m)
+        // ---------------------------------------------------------------------
+        const cp = SPEC.ZONES.COCKPIT;
+        const cpY0 = cp.yFloor;           // 0.9
+        const cpY1 = cpY0 + cp.height;    // 3.2
+        const cpLen = cp.zMax - cp.zMin;  // 5.2
+
+        // Cockpit Floor (trapezoid matching tapered clear width 2.6 -> 3.2)
+        const cpFloorShape = new THREE.Shape();
+        cpFloorShape.moveTo(-cp.widthStart * 0.5, cp.zMin);
+        cpFloorShape.lineTo(cp.widthStart * 0.5, cp.zMin);
+        cpFloorShape.lineTo(cp.widthEnd * 0.5, cp.zMax);
+        cpFloorShape.lineTo(-cp.widthEnd * 0.5, cp.zMax);
+        cpFloorShape.closePath();
+        const cpFloorGeo = new THREE.ExtrudeGeometry(cpFloorShape, { depth: 0.16, bevelEnabled: false });
+        cpFloorGeo.rotateX(Math.PI / 2);
+        scaleWallUVs(cpFloorGeo, 0.8);
+        applyVertexAO(cpFloorGeo, (x) => (Math.abs(x) > 1.1 ? 0.68 : 0.96));
+        const cpFloor = new THREE.Mesh(cpFloorGeo, floorMat);
+        cpFloor.name = 'COCKPIT_FLOOR';
+        cpFloor.position.y = cpY0;
+        interiorGroup.add(cpFloor);
+
+        // Cockpit Forward Bulkhead (z = 2.8)
+        const cpNoseGeo = new THREE.BoxGeometry(cp.widthStart + 0.4, cp.height + 0.3, 0.3);
+        scaleWallUVs(cpNoseGeo, 0.5);
+        applyVertexAO(cpNoseGeo, (_x, y) => (y < 0 ? 0.68 : 0.92));
+        const cpNose = new THREE.Mesh(cpNoseGeo, wallMat);
+        cpNose.name = 'COCKPIT_NOSE_BULKHEAD';
+        cpNose.position.set(0, cpY0 + cp.height * 0.5, cp.zMin - 0.15);
+        interiorGroup.add(cpNose);
+        addStaticCollider(-2.2, 2.2, cp.zMin - 0.35, cp.zMin);
+
+        // Cockpit Tapered Left & Right Side Walls with angled window cutouts
+        const tiltAngle = Math.atan2((cp.widthEnd - cp.widthStart) * 0.5, cpLen);
+        const wallLenCp = Math.hypot(cpLen, (cp.widthEnd - cp.widthStart) * 0.5);
+        for (const side of ['left', 'right']) {
+          const isLeft = side === 'left';
+          const wShape = new THREE.Shape();
+          if (isLeft) {
+            wShape.moveTo(cp.zMin, cpY0);
+            wShape.lineTo(cp.zMax, cpY0);
+            wShape.lineTo(cp.zMax, cpY1);
+            wShape.lineTo(cp.zMin, cpY1);
+          } else {
+            wShape.moveTo(-cp.zMax, cpY0);
+            wShape.lineTo(-cp.zMin, cpY0);
+            wShape.lineTo(-cp.zMin, cpY1);
+            wShape.lineTo(-cp.zMax, cpY1);
+          }
+          wShape.closePath();
+
+          for (const win of windowInstances) {
+            if (win.spec.room === 'COCKPIT' && win.spec.side === side) {
+              win.addHoleToWallShape(wShape, !isLeft);
+            }
+          }
+
+          const cWallGeo = new THREE.ExtrudeGeometry(wShape, { depth: 0.30, bevelEnabled: false });
+          scaleWallUVs(cWallGeo, 0.5);
+          applyVertexAO(cWallGeo, (_x, y) => (y < cpY0 + 0.25 ? 0.65 : 0.94));
+          const cWall = new THREE.Mesh(cWallGeo, wallMat);
+          cWall.name = `COCKPIT_WALL_${side.toUpperCase()}`;
+
+          // Pivot around cockpit midpoint so wall aligns cleanly with tapered width
+          const midZ = (cp.zMin + cp.zMax) * 0.5;
+          const midHalfW = (cp.widthStart + cp.widthEnd) * 0.25;
+          // Translate geometry so z=midZ is local x=0 before rotating
+          cWallGeo.translate(isLeft ? -midZ : midZ, 0, 0);
+          cWallGeo.scale(wallLenCp / cpLen, 1, 1);
+          cWall.position.set(isLeft ? -midHalfW : midHalfW, 0, midZ);
+          cWall.rotation.y = isLeft ? -Math.PI / 2 + tiltAngle : Math.PI / 2 - tiltAngle;
+          interiorGroup.add(cWall);
+        }
+
+        // Cockpit Ceiling Collar framing the open bubble canopy overhead
+        const cpCeilShape = new THREE.Shape();
+        cpCeilShape.moveTo(-cp.widthStart * 0.5 - 0.1, cp.zMin);
+        cpCeilShape.lineTo(cp.widthStart * 0.5 + 0.1, cp.zMin);
+        cpCeilShape.lineTo(cp.widthEnd * 0.5 + 0.1, cp.zMax);
+        cpCeilShape.lineTo(-cp.widthEnd * 0.5 - 0.1, cp.zMax);
+        cpCeilShape.closePath();
+        const canopyHole = new THREE.Path();
+        const cPts = 14;
+        const cMidZ = (SPEC.CANOPY.zMin + SPEC.CANOPY.zMax) * 0.5;
+        const cRadZ = (SPEC.CANOPY.zMax - SPEC.CANOPY.zMin) * 0.5;
+        for (let i = 0; i < cPts; i++) {
+          const ang = (i / cPts) * Math.PI * 2;
+          const hx = Math.sin(ang) * SPEC.CANOPY.halfWidthMax * (1 - 0.16 * Math.cos(ang));
+          const hz = cMidZ + Math.cos(ang) * cRadZ;
+          if (i === 0) canopyHole.moveTo(hx, hz);
+          else canopyHole.lineTo(hx, hz);
+        }
+        canopyHole.closePath();
+        cpCeilShape.holes.push(canopyHole);
+        const cpCeilGeo = new THREE.ExtrudeGeometry(cpCeilShape, { depth: 0.16, bevelEnabled: false });
+        cpCeilGeo.rotateX(Math.PI / 2);
+        scaleWallUVs(cpCeilGeo, 0.5);
+        applyVertexAO(cpCeilGeo, () => 0.85);
+        const cpCeil = new THREE.Mesh(cpCeilGeo, darkMetalMat);
+        cpCeil.name = 'COCKPIT_CEILING_CANOPY_COLLAR';
+        cpCeil.position.y = cpY1 + 0.16;
+        interiorGroup.add(cpCeil);
+
+        // Cockpit side collision planes (conservative inner clear width)
+        addStaticCollider(-1.85, -1.32, cp.zMin, cp.zMax);
+        addStaticCollider(1.32, 1.85, cp.zMin, cp.zMax);
+
+        // ---------------------------------------------------------------------
+        // D. RAMP AREA (z = 21.0 .. 25.3) & REAR BULKHEAD DOOR (closed for Stage 1)
+        // ---------------------------------------------------------------------
+        const ra = SPEC.ZONES.RAMP_AREA;
+        const raY0 = ra.yFloor;
+        const raY1 = raY0 + ra.height; // 3.3
+        const raLen = ra.zMax - ra.zMin; // 4.3
+
+        // Ramp Area Floor
+        const raFloorShape = new THREE.Shape();
+        raFloorShape.moveTo(-ra.widthStart * 0.5, ra.zMin);
+        raFloorShape.lineTo(ra.widthStart * 0.5, ra.zMin);
+        raFloorShape.lineTo(ra.openingW * 0.5, ra.openingZ);
+        raFloorShape.lineTo(-ra.openingW * 0.5, ra.openingZ);
+        raFloorShape.closePath();
+        const raFloorGeo = new THREE.ExtrudeGeometry(raFloorShape, { depth: 0.18, bevelEnabled: false });
+        raFloorGeo.rotateX(Math.PI / 2);
+        scaleWallUVs(raFloorGeo, 0.8);
+        applyVertexAO(raFloorGeo, (x) => (Math.abs(x) > 1.0 ? 0.72 : 0.95));
+        const raFloor = new THREE.Mesh(raFloorGeo, floorMat);
+        raFloor.name = 'RAMP_AREA_FLOOR';
+        raFloor.position.y = raY0;
+        interiorGroup.add(raFloor);
+
+        // Ramp Area Ceiling
+        const raCeilGeo = new THREE.BoxGeometry(ra.widthStart, 0.16, ra.openingZ - ra.zMin);
+        scaleWallUVs(raCeilGeo, 0.5);
+        applyVertexAO(raCeilGeo, () => 0.78);
+        const raCeil = new THREE.Mesh(raCeilGeo, wallMat);
+        raCeil.name = 'RAMP_AREA_CEILING';
+        raCeil.position.set(0, raY1 + 0.08, (ra.zMin + ra.openingZ) * 0.5);
+        interiorGroup.add(raCeil);
+
+        // Ramp Area Tapered Side Walls
+        const raFullLen = ra.openingZ - ra.zMin;
+        const raTilt = Math.atan2((ra.widthStart - ra.openingW) * 0.5, raFullLen);
+        const raWallLen = Math.hypot(raFullLen, (ra.widthStart - ra.openingW) * 0.5) - 0.12;
+        for (const side of [-1, 1]) {
+          const rwGeo = new THREE.BoxGeometry(0.16, ra.height, raWallLen);
+          scaleWallUVs(rwGeo, 0.5);
+          applyVertexAO(rwGeo, (_x, y) => (y < -0.9 ? 0.65 : 0.9));
+          const rwMesh = new THREE.Mesh(rwGeo, wallMat);
+          rwMesh.name = `RAMP_WALL_${side < 0 ? 'L' : 'R'}`;
+          const midW = (ra.widthStart + ra.openingW) * 0.25 + 0.08;
+          rwMesh.position.set(side * midW, raY0 + ra.height * 0.5, (ra.zMin + ra.openingZ) * 0.5 + 0.05);
+          rwMesh.rotation.y = side * raTilt;
+          interiorGroup.add(rwMesh);
+        }
+
+        // Transition header between Main Room (height 2.7) and Ramp Area (height 2.4) at z=21.0
+        const transShape = new THREE.Shape();
+        transShape.moveTo(-mrHW, mrY0);
+        transShape.lineTo(mrHW, mrY0);
+        transShape.lineTo(mrHW, mrY1);
+        transShape.lineTo(-mrHW, mrY1);
+        transShape.closePath();
+        const transHole = new THREE.Path();
+        transHole.moveTo(-ra.widthStart * 0.5, raY0);
+        transHole.lineTo(-ra.widthStart * 0.5, raY1);
+        transHole.lineTo(ra.widthStart * 0.5, raY1);
+        transHole.lineTo(ra.widthStart * 0.5, raY0);
+        transHole.closePath();
+        transShape.holes.push(transHole);
+        const transGeo = new THREE.ExtrudeGeometry(transShape, { depth: 0.22, bevelEnabled: false });
+        scaleWallUVs(transGeo, 0.5);
+        applyVertexAO(transGeo, () => 0.78);
+        const transWall = new THREE.Mesh(transGeo, darkMetalMat);
+        transWall.name = 'RAMP_TRANSITION_ARCH';
+        transWall.position.set(0, 0, ra.zMin - 0.11);
+        interiorGroup.add(transWall);
+
+        // Ramp Area Side Colliders
+        addStaticCollider(-2.1, -1.15, ra.zMin, ra.openingZ);
+        addStaticCollider(1.15, 2.1, ra.zMin, ra.openingZ);
+
+        // Rear Bulkhead Door closing the z=26 ramp opening for Stage 1
+        const rearDoorGeo = new THREE.BoxGeometry(ra.openingW + 0.1, ra.openingH + 0.05, 0.16);
+        scaleWallUVs(rearDoorGeo, 0.6);
+        applyVertexAO(rearDoorGeo, (_x, y) => (y < -0.8 ? 0.7 : 0.92));
+        const rearDoor = new THREE.Mesh(rearDoorGeo, darkMetalMat);
+        rearDoor.name = 'REAR_RAMP_BULKHEAD_DOOR';
+        rearDoor.position.set(0, raY0 + ra.openingH * 0.5, ra.openingZ - 0.18);
+        interiorGroup.add(rearDoor);
+
+        // Hazard border on rear door
+        const rearHazGeo = new THREE.BoxGeometry(ra.openingW - 0.1, 0.24, 0.18);
+        scaleWallUVs(rearHazGeo, 1.2);
+        const rearHaz = new THREE.Mesh(rearHazGeo, hazardMat);
+        rearHaz.name = 'REAR_DOOR_HAZARD_BAND';
+        rearHaz.position.set(0, raY0 + 0.14, ra.openingZ - 0.18);
+        interiorGroup.add(rearHaz);
+
+        addStaticCollider(-1.5, 1.5, ra.zMax - 0.15, ra.openingZ);
+      }
+
+      // =========================================================================
+      // 7. OUTSIDE — SPACE (Stars + Nebula) & PLANET (Ground + Rocks + Sky + Sun)
+      // =========================================================================
+      let outsideMode = 'SPACE'; // 'SPACE' | 'PLANET'
+      const spaceGroup = new THREE.Group();
+      const planetGroup = new THREE.Group();
+      scene.add(spaceGroup);
+      scene.add(planetGroup);
+
+      function makeNebulaSkyTexture() {
+        const c = document.createElement('canvas');
+        c.width = 256;
+        c.height = 128;
+        const ctx = c.getContext('2d');
+        const rng = mulberry32(808);
+        ctx.fillStyle = '#070810';
+        ctx.fillRect(0, 0, 256, 128);
+
+        // Faint purple & teal nebula clouds
+        for (let i = 0; i < 18; i++) {
+          const x = rng() * 256;
+          const y = 20 + rng() * 88;
+          const r = 24 + rng() * 55;
+          const isPurple = i % 2 === 0;
+          const g = ctx.createRadialGradient(x, y, 2, x, y, r);
+          g.addColorStop(0, isPurple ? 'rgba(68, 32, 92, 0.22)' : 'rgba(18, 66, 74, 0.20)');
+          g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          ctx.fillStyle = g;
+          ctx.fillRect(0, 0, 256, 128);
+        }
+        ditherAndQuantizeCanvas(ctx, 128, 8, 6);
+        const tex = new THREE.CanvasTexture(c);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.minFilter = THREE.NearestFilter;
+        tex.magFilter = THREE.NearestFilter;
+        tex.generateMipmaps = false;
+        return tex;
+      }
+
+      function makePlanetSkyTexture() {
+        const c = document.createElement('canvas');
+        c.width = 64;
+        c.height = 128;
+        const ctx = c.getContext('2d');
+        const grad = ctx.createLinearGradient(0, 0, 0, 128);
+        grad.addColorStop(0.0, '#1f151d');
+        grad.addColorStop(0.45, '#6b3222');
+        grad.addColorStop(0.75, '#c46830');
+        grad.addColorStop(1.0, '#e08e48');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, 64, 128);
+        const tex = new THREE.CanvasTexture(c);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.minFilter = THREE.NearestFilter;
+        tex.magFilter = THREE.NearestFilter;
+        tex.generateMipmaps = false;
+        return tex;
+      }
+
+      function buildOutsideScenes() {
+        // SPACE: Nebula dome + crisp 1-2px starfield
+        const nebGeo = new THREE.SphereGeometry(140, 18, 12);
+        const nebMat = new THREE.MeshBasicMaterial({
+          map: makeNebulaSkyTexture(),
+          side: THREE.BackSide,
+          fog: false,
+          depthWrite: false,
+        });
+        const nebDome = new THREE.Mesh(nebGeo, nebMat);
+        nebDome.name = 'SPACE_NEBULA_DOME';
+        spaceGroup.add(nebDome);
+
+        const starCount = 1200;
+        const starPos = new Float32Array(starCount * 3);
+        const starCol = new Float32Array(starCount * 3);
+        const rng = mulberry32(4242);
+        for (let i = 0; i < starCount; i++) {
+          const theta = rng() * Math.PI * 2;
+          const phi = Math.acos(2 * rng() - 1);
+          const rad = 110 + rng() * 20;
+          starPos[i * 3] = rad * Math.sin(phi) * Math.cos(theta);
+          starPos[i * 3 + 1] = rad * Math.cos(phi);
+          starPos[i * 3 + 2] = rad * Math.sin(phi) * Math.sin(theta);
+          const tint = rng();
+          if (tint < 0.25) {
+            starCol[i * 3] = 0.72; starCol[i * 3 + 1] = 0.85; starCol[i * 3 + 2] = 1.0;
+          } else if (tint < 0.45) {
+            starCol[i * 3] = 1.0; starCol[i * 3 + 1] = 0.86; starCol[i * 3 + 2] = 0.68;
+          } else {
+            const b = 0.65 + rng() * 0.35;
+            starCol[i * 3] = b; starCol[i * 3 + 1] = b; starCol[i * 3 + 2] = b;
+          }
+        }
+        const starGeo = new THREE.BufferGeometry();
+        starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+        starGeo.setAttribute('color', new THREE.BufferAttribute(starCol, 3));
+        const starMat = new THREE.PointsMaterial({
+          size: 1.5,
+          sizeAttenuation: false,
+          vertexColors: true,
+          fog: false,
+        });
+        const stars = new THREE.Points(starGeo, starMat);
+        stars.name = 'SPACE_STARS';
+        spaceGroup.add(stars);
+
+        // PLANET: Dusty orange sky dome + low sun + textured ground + low-poly instanced rocks
+        const skyGeo = new THREE.SphereGeometry(140, 18, 12);
+        const skyMat = new THREE.MeshBasicMaterial({
+          map: makePlanetSkyTexture(),
+          side: THREE.BackSide,
+          fog: false,
+          depthWrite: false,
+        });
+        const skyDome = new THREE.Mesh(skyGeo, skyMat);
+        skyDome.name = 'PLANET_SKY_DOME';
+        planetGroup.add(skyDome);
+
+        const sunGeo = new THREE.CircleGeometry(7.5, 16);
+        const sunMat = new THREE.MeshBasicMaterial({ color: 0xffc878, fog: false });
+        const sun = new THREE.Mesh(sunGeo, sunMat);
+        sun.name = 'PLANET_LOW_SUN';
+        sun.position.set(-48, 14, -75);
+        sun.lookAt(0, 2, 10);
+        planetGroup.add(sun);
+
+        // Ground sits flush under landing skids at y = -0.68
+        const groundTex = makeTexture('planet_ground', 128, 505);
+        groundTex.repeat.set(36, 36);
+        const groundGeo = new THREE.PlaneGeometry(240, 240, 18, 18);
+        groundGeo.rotateX(-Math.PI / 2);
+        const gPos = groundGeo.attributes.position;
+        for (let i = 0; i < gPos.count; i++) {
+          const x = gPos.getX(i);
+          const z = gPos.getZ(i);
+          const dist = Math.hypot(x, z - 13);
+          if (dist > 22) {
+            const mound = Math.sin(x * 0.08) * Math.cos(z * 0.08) * 2.2 + Math.max(0, (dist - 40) * 0.04);
+            gPos.setY(i, mound);
+          }
+        }
+        groundGeo.computeVertexNormals();
+        const groundMat = applyPs1Material(
+          new THREE.MeshStandardMaterial({
+            map: groundTex,
+            roughness: 0.95,
+            metalness: 0.0,
+          })
+        );
+        const ground = new THREE.Mesh(groundGeo, groundMat);
+        ground.name = 'PLANET_GROUND';
+        ground.position.y = -0.68;
+        planetGroup.add(ground);
+
+        // Instanced low-poly rocks scattered outside landing clearance
+        const rockCount = 54;
+        const rockGeo = new THREE.DodecahedronGeometry(1.0, 0);
+        const rockMat = applyPs1Material(
+          new THREE.MeshStandardMaterial({
+            map: makeTexture('rock', 128, 606),
+            roughness: 0.9,
+            metalness: 0.05,
+          })
+        );
+        const rocks = new THREE.InstancedMesh(rockGeo, rockMat, rockCount);
+        rocks.name = 'PLANET_ROCKS';
+        const rRng = mulberry32(7171);
+        const dummy = new THREE.Object3D();
+        const tintColor = new THREE.Color();
+        for (let i = 0; i < rockCount; i++) {
+          const ang = rRng() * Math.PI * 2;
+          const dist = 16 + rRng() * 55;
+          const rx = Math.cos(ang) * dist;
+          const rz = 13 + Math.sin(ang) * dist;
+          const sx = 0.6 + rRng() * 2.1;
+          const sy = 0.4 + rRng() * 1.4;
+          const sz = 0.6 + rRng() * 2.0;
+          dummy.position.set(rx, -0.68 + sy * 0.35, rz);
+          dummy.rotation.set(rRng() * 0.4, rRng() * Math.PI * 2, rRng() * 0.4);
+          dummy.scale.set(sx, sy, sz);
+          dummy.updateMatrix();
+          rocks.setMatrixAt(i, dummy.matrix);
+          const shade = 0.78 + rRng() * 0.35;
+          tintColor.setRGB(shade, shade * 0.94, shade * 0.88);
+          rocks.setColorAt(i, tintColor);
+        }
+        rocks.instanceMatrix.needsUpdate = true;
+        if (rocks.instanceColor) rocks.instanceColor.needsUpdate = true;
+        rocks.computeBoundingSphere();
+        planetGroup.add(rocks);
+
+        planetGroup.visible = false;
+      }
+
+      // =========================================================================
+      // 8. LIGHTING — Warm Strip Lamps (1 flickering), Red Emergency, Exterior Rig
+      // =========================================================================
+      const lightingState = {
+        mainOn: true,
+        hemi: null,
+        mainLights: [],
+        stripMeshes: [],
+        flickerLight: null,
+        flickerMesh: null,
+        emergencyLight: null,
+        exteriorLights: [],
+        runningLights: [],
+      };
+
+      function buildLighting() {
+        // Weak hemisphere ambient (~0.35) so dark corners stay readable
+        const hemi = new THREE.HemisphereLight(0x889ab8, 0x3b2c22, 0.36);
+        scene.add(hemi);
+        lightingState.hemi = hemi;
+
+        // Warm ceiling strip lamps (total dynamic PointLights <= 8; max 4 interior + 1 emergency = 5)
+        const stripPositions = [
+          { z: 5.5,  y: 3.16, flicker: false, hasLight: true,  intensity: 1.5, dist: 7.5 },
+          { z: 10.6, y: 3.56, flicker: false, hasLight: true,  intensity: 2.2, dist: 8.5 },
+          { z: 14.8, y: 3.56, flicker: true,  hasLight: true,  intensity: 2.0, dist: 8.5 },
+          { z: 19.0, y: 3.56, flicker: false, hasLight: true,  intensity: 2.0, dist: 8.5 },
+          { z: 23.0, y: 3.26, flicker: false, hasLight: false, intensity: 0,   dist: 0 },
+        ];
+
+        const housingMat = applyPs1Material(
+          new THREE.MeshStandardMaterial({
+            map: makeTexture('metal_dark', 64, 701),
+            roughness: 0.6,
+            metalness: 0.4,
+          })
+        );
+
+        for (let i = 0; i < stripPositions.length; i++) {
+          const sp = stripPositions[i];
+          const housing = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.06, 0.24), housingMat);
+          housing.name = `LIGHT_HOUSING_${i}`;
+          housing.position.set(0, sp.y, sp.z);
+          shipGroup.add(housing);
+
+          const tubeMat = new THREE.MeshBasicMaterial({ color: 0xffe4b5 });
+          const tube = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.03, 0.16), tubeMat);
+          tube.name = `LIGHT_TUBE_${i}`;
+          tube.position.set(0, sp.y - 0.03, sp.z);
+          shipGroup.add(tube);
+          lightingState.stripMeshes.push(tube);
+
+          if (sp.hasLight) {
+            const pt = new THREE.PointLight(0xffdba4, sp.intensity, sp.dist, 1.5);
+            pt.position.set(0, sp.y - 0.22, sp.z);
+            shipGroup.add(pt);
+            lightingState.mainLights.push({ light: pt, baseIntensity: sp.intensity, isFlicker: sp.flicker });
+            if (sp.flicker) {
+              lightingState.flickerLight = pt;
+              lightingState.flickerMesh = tube;
+            }
+          }
+        }
+
+        // Red emergency lamp near the cockpit door (stays ON even when main lights are OFF)
+        const emHousing = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.10, 0.08), housingMat);
+        emHousing.name = 'LIGHT_EMERGENCY_HOUSING';
+        emHousing.position.set(0, 3.12, 8.34);
+        shipGroup.add(emHousing);
+        const emBulb = new THREE.Mesh(
+          new THREE.BoxGeometry(0.24, 0.06, 0.04),
+          new THREE.MeshBasicMaterial({ color: 0xff3b28 })
+        );
+        emBulb.name = 'LIGHT_EMERGENCY_BULB';
+        emBulb.position.set(0, 3.12, 8.37);
+        shipGroup.add(emBulb);
+
+        const emLight = new THREE.PointLight(0xff3824, 1.35, 7.0, 1.4);
+        emLight.position.set(0, 3.05, 8.55);
+        shipGroup.add(emLight);
+        lightingState.emergencyLight = emLight;
+
+        // Exterior View 3-point rig (warm key + cool violet rim)
+        const keyDir = new THREE.DirectionalLight(0xffe6c4, 1.85);
+        keyDir.position.set(16, 18, -14);
+        scene.add(keyDir);
+        const rimDir = new THREE.DirectionalLight(0x8866ff, 0.95);
+        rimDir.position.set(-14, 10, 28);
+        scene.add(rimDir);
+        lightingState.exteriorLights.push(keyDir, rimDir);
+
+        // Running lights (red port wingtip, green starboard wingtip, white tail)
+        const runSpecs = [
+          { name: 'EXT_RUNNING_LIGHT_PORT', pos: [-6.41, 0.98, 11.55], color: 0xff2b22 },
+          { name: 'EXT_RUNNING_LIGHT_STBD', pos: [6.41,  0.98, 11.55], color: 0x22ff66 },
+          { name: 'EXT_RUNNING_LIGHT_TAIL', pos: [0,     3.65, 25.9],  color: 0xf6f4ea },
+        ];
+        for (const rs of runSpecs) {
+          const bulb = new THREE.Mesh(
+            new THREE.SphereGeometry(0.09, 6, 6),
+            new THREE.MeshBasicMaterial({ color: rs.color })
+          );
+          bulb.name = rs.name;
+          bulb.position.set(...rs.pos);
+          shipGroup.add(bulb);
+          lightingState.runningLights.push(bulb);
+        }
+      }
+
+      // =========================================================================
+      // 9. CAMERAS — First-Person, Exterior Orbit (Tab), Ortho Views (F10)
+      // =========================================================================
+      const fpCamera = new THREE.PerspectiveCamera(72, SPEC.INTERNAL_W / SPEC.INTERNAL_H, 0.08, 220);
+      const extCamera = new THREE.PerspectiveCamera(45, SPEC.INTERNAL_W / SPEC.INTERNAL_H, 0.2, 260);
+      extCamera.position.set(17, 8.2, -13);
+
+      const orbitControls = new OrbitControls(extCamera, renderer.domElement);
+      orbitControls.target.set(0, 2.2, 13.0);
+      orbitControls.enableDamping = !isSoftwareGl;
+      orbitControls.dampingFactor = 0.08;
+      orbitControls.minDistance = 8;
+      orbitControls.maxDistance = 65;
+      orbitControls.enabled = false;
+      orbitControls.update();
+
+      const orthoHalfH = 14.5;
+      const orthoAspect = SPEC.INTERNAL_W / SPEC.INTERNAL_H;
+      const orthoCamera = new THREE.OrthographicCamera(
+        -orthoHalfH * orthoAspect,
+        orthoHalfH * orthoAspect,
+        orthoHalfH,
+        -orthoHalfH,
+        0.1,
+        150
+      );
+
+      const ORTHO_MODES = ['OFF', 'FRONT', 'SIDE', 'TOP', 'BACK'];
+      const camState = {
+        mode: 'FIRST_PERSON', // 'FIRST_PERSON' | 'EXTERIOR'
+        orthoIndex: 0,
+      };
+
+      function updateCameraLightsAndEnv() {
+        const isOrtho = camState.orthoIndex > 0;
+        const isExterior = camState.mode === 'EXTERIOR' || isOrtho;
+
+        if (isOrtho) {
+          scene.background = new THREE.Color(SPEC.ORTHO_BG_COLOR);
+          scene.fog = null;
+          spaceGroup.visible = false;
+          planetGroup.visible = false;
+        } else if (outsideMode === 'SPACE') {
+          scene.background = new THREE.Color(SPEC.FOG_SPACE_COLOR);
+          scene.fog = new THREE.Fog(SPEC.FOG_SPACE_COLOR, 14, 110);
+          spaceGroup.visible = true;
+          planetGroup.visible = false;
+        } else {
+          scene.background = new THREE.Color(SPEC.FOG_PLANET_COLOR);
+          scene.fog = new THREE.Fog(SPEC.FOG_PLANET_COLOR, 18, 95);
+          spaceGroup.visible = false;
+          planetGroup.visible = true;
+        }
+
+        // Glow windows slightly from exterior view
+        for (const gm of windowGlassMaterials) {
+          gm.emissiveIntensity = isExterior && lightingState.mainOn ? 0.35 : 0.05;
+        }
+
+        // Exterior directional lights stronger in exterior/ortho view, subtle through windows in FP
+        lightingState.exteriorLights[0].intensity = isOrtho ? 2.1 : isExterior ? 1.85 : outsideMode === 'PLANET' ? 0.85 : 0.18;
+        lightingState.exteriorLights[1].intensity = isOrtho ? 1.2 : isExterior ? 0.95 : 0.12;
+        lightingState.hemi.intensity = isOrtho ? 1.25 : isExterior ? 0.72 : 0.36;
+
+        // Position orthographic camera for FRONT / SIDE / TOP / BACK
+        const oMode = ORTHO_MODES[camState.orthoIndex];
+        const centerZ = 13.0;
+        const centerY = 2.0;
+        if (oMode === 'FRONT') {
+          orthoCamera.position.set(0, centerY, -35);
+          orthoCamera.up.set(0, 1, 0);
+          orthoCamera.lookAt(0, centerY, centerZ);
+          orthoCamera.zoom = 1.85;
+        } else if (oMode === 'SIDE') {
+          orthoCamera.position.set(40, centerY, centerZ);
+          orthoCamera.up.set(0, 1, 0);
+          orthoCamera.lookAt(0, centerY, centerZ);
+          orthoCamera.zoom = 1.02;
+        } else if (oMode === 'TOP') {
+          orthoCamera.position.set(0, 45, centerZ);
+          orthoCamera.up.set(0, 0, -1);
+          orthoCamera.lookAt(0, centerY, centerZ);
+          orthoCamera.zoom = 1.02;
+        } else if (oMode === 'BACK') {
+          orthoCamera.position.set(0, centerY, 55);
+          orthoCamera.up.set(0, 1, 0);
+          orthoCamera.lookAt(0, centerY, centerZ);
+          orthoCamera.zoom = 1.85;
+        }
+        orthoCamera.updateProjectionMatrix();
+
+        // Update HUD & body attributes
+        document.body.dataset.camera = isOrtho
+          ? `ortho-${oMode.toLowerCase()}`
+          : camState.mode === 'EXTERIOR'
+          ? 'exterior'
+          : 'first-person';
+        document.body.dataset.outside = outsideMode.toLowerCase();
+        orbitControls.enabled = camState.mode === 'EXTERIOR' && !isOrtho;
+        document.getElementById('hud-crosshair').style.display =
+          camState.mode === 'FIRST_PERSON' && !isOrtho ? 'block' : 'none';
+        updateLockHint();
+        updateHudStatus();
+      }
+
+      // =========================================================================
+      // 10. PLAYER & INTERACTION — First-Person Controller, Capsule Collision, Raycast
+      // =========================================================================
+      const player = {
+        pos: new THREE.Vector3(0, SPEC.FLOOR_Y + SPEC.PLAYER_EYE_HEIGHT, 14.5),
+        yaw: 0, // 0 faces -Z (toward cockpit door at z=8.0)
+        pitch: 0,
+        bobDist: 0,
+        keys: new Set(),
+        draggingLook: false,
+        lastMouseX: 0,
+        lastMouseY: 0,
+        pointerLocked: false,
+      };
+
+      // Pure capsule-vs-AABB resolver (2D XZ circle of radius r)
+      function resolveCircleAABB(px, pz, r, col) {
+        if (!col.active) return { x: px, z: pz };
+        const closestX = Math.max(col.minX, Math.min(px, col.maxX));
+        const closestZ = Math.max(col.minZ, Math.min(pz, col.maxZ));
+        const dx = px - closestX;
+        const dz = pz - closestZ;
+        const distSq = dx * dx + dz * dz;
+        if (distSq >= r * r) return { x: px, z: pz };
+
+        if (distSq > 1e-8) {
+          const dist = Math.sqrt(distSq);
+          const push = r - dist;
+          return { x: px + (dx / dist) * push, z: pz + (dz / dist) * push };
+        }
+        // Center is inside box; push out via shortest axis
+        const penLeft = px - col.minX;
+        const penRight = col.maxX - px;
+        const penTop = pz - col.minZ;
+        const penBot = col.maxZ - pz;
+        const minPen = Math.min(penLeft, penRight, penTop, penBot);
+        if (minPen === penLeft) return { x: col.minX - r, z: pz };
+        if (minPen === penRight) return { x: col.maxX + r, z: pz };
+        if (minPen === penTop) return { x: px, z: col.minZ - r };
+        return { x: px, z: col.maxZ + r };
+      }
+
+      function updatePlayer(dt) {
+        if (camState.mode !== 'FIRST_PERSON' || camState.orthoIndex > 0) return;
+
+        // Arrow-key look fallback for keyboard/automated testing
+        const keyLookSpeed = 1.85;
+        if (player.keys.has('ArrowLeft')) player.yaw += keyLookSpeed * dt;
+        if (player.keys.has('ArrowRight')) player.yaw -= keyLookSpeed * dt;
+        if (player.keys.has('ArrowUp')) player.pitch = Math.min(1.42, player.pitch + keyLookSpeed * dt);
+        if (player.keys.has('ArrowDown')) player.pitch = Math.max(-1.42, player.pitch - keyLookSpeed * dt);
+
+        const fwd = (player.keys.has('KeyW') ? 1 : 0) - (player.keys.has('KeyS') ? 1 : 0);
+        const strafe = (player.keys.has('KeyD') ? 1 : 0) - (player.keys.has('KeyA') ? 1 : 0);
+        const running = player.keys.has('ShiftLeft') || player.keys.has('ShiftRight');
+        const speed = running ? SPEC.PLAYER_RUN_SPEED : SPEC.PLAYER_WALK_SPEED;
+
+        if (fwd !== 0 || strafe !== 0) {
+          const len = Math.hypot(fwd, strafe);
+          const nf = fwd / len;
+          const ns = strafe / len;
+          const sinY = Math.sin(player.yaw);
+          const cosY = Math.cos(player.yaw);
+          // Forward vector in Three.js yaw: (-sinY, -cosY)
+          const moveX = (-sinY * nf + cosY * ns) * speed * dt;
+          const moveZ = (-cosY * nf - sinY * ns) * speed * dt;
+
+          let nx = player.pos.x + moveX;
+          let nz = player.pos.z + moveZ;
+
+          // Resolve against all active solid colliders (2 passes for corners)
+          for (let pass = 0; pass < 2; pass++) {
+            for (const col of solidColliders) {
+              const res = resolveCircleAABB(nx, nz, SPEC.PLAYER_RADIUS, col);
+              nx = res.x;
+              nz = res.z;
+            }
+          }
+
+          const stepDist = Math.hypot(nx - player.pos.x, nz - player.pos.z);
+          player.bobDist += stepDist;
+          player.pos.x = nx;
+          player.pos.z = nz;
+        }
+
+        const bobOffset = (fwd !== 0 || strafe !== 0) ? Math.sin(player.bobDist * 3.4) * 0.032 : 0;
+        fpCamera.position.set(player.pos.x, SPEC.FLOOR_Y + SPEC.PLAYER_EYE_HEIGHT + bobOffset, player.pos.z);
+        fpCamera.rotation.order = 'YXZ';
+        fpCamera.rotation.y = player.yaw;
+        fpCamera.rotation.x = player.pitch;
+        fpCamera.rotation.z = 0;
+      }
+
+      // Interaction: Raycast from camera against ALL solid meshes, taking the NEAREST hit
+      const raycaster = new THREE.Raycaster();
+      const centerNDC = new THREE.Vector2(0, 0);
+      let solidMeshesCache = [];
+      let currentTargetInteractable = null;
+
+      function rebuildSolidMeshCache() {
+        solidMeshesCache = [];
+        shipGroup.traverse((obj) => {
+          if (obj.isMesh && obj.visible) {
+            // Include all opaque meshes AND interactive door glass so aiming at the door window still detects the door
+            if (!obj.material.transparent || obj.userData?.interactableId) {
+              solidMeshesCache.push(obj);
+            }
+          }
+        });
+      }
+
+      function updateInteractionTarget() {
+        const promptEl = document.getElementById('hud-prompt');
+        if (camState.mode !== 'FIRST_PERSON' || camState.orthoIndex > 0) {
+          currentTargetInteractable = null;
+          promptEl.classList.remove('visible');
+          return;
+        }
+
+        raycaster.setFromCamera(centerNDC, fpCamera);
+        raycaster.far = SPEC.INTERACT_DIST;
+        const hits = raycaster.intersectObjects(solidMeshesCache, false);
+        if (hits.length > 0) {
+          const nearest = hits[0];
+          const id = nearest.object.userData?.interactableId;
+          if (id) {
+            const item = interactables.find((it) => it.id === id);
+            if (item) {
+              currentTargetInteractable = item;
+              promptEl.textContent = item.getPrompt();
+              promptEl.classList.add('visible');
+              return;
+            }
+          }
+        }
+        currentTargetInteractable = null;
+        promptEl.classList.remove('visible');
+      }
+
+      function updateDoor(dt) {
+        if (!doorState.mesh) return;
+        const k = 1 - Math.exp(-8.5 * dt);
+        doorState.openAmount = lerp(doorState.openAmount, doorState.targetOpen, k);
+        // Slide door right into bulkhead pocket (+1.04m)
+        doorState.mesh.position.x = doorState.openAmount * 1.04;
+        if (doorState.collider) {
+          doorState.collider.active = doorState.openAmount < 0.72;
+        }
+      }
+
+      // =========================================================================
+      // 11. DEBUG — F9 Mesh Audit (Overlaps, Flipped Normals, Outside Hull)
+      // =========================================================================
+      function runMeshAudit() {
+        shipGroup.updateMatrixWorld(true);
+        const flippedNormals = [];
+        const outsideHull = [];
+        const overlapping = [];
+        const meshBoxes = [];
+
+        const vPos = new THREE.Vector3();
+        const vNrm = new THREE.Vector3();
+        const normalMat = new THREE.Matrix3();
+
+        shipGroup.traverse((obj) => {
+          if (!obj.isMesh || !obj.geometry) return;
+          const isPlaceholder = obj.name.startsWith('PLACEHOLDER_') || obj.parent?.name?.startsWith('PLACEHOLDER_');
+          const isHull = obj.name.startsWith('HULL_');
+          const isExtLight = obj.name.startsWith('EXT_');
+          const geom = obj.geometry;
+          const pos = geom.attributes.position;
+          const nrm = geom.attributes.normal;
+
+          // 1. Check flipped normals (determinant, degenerate normals, and hull outward orientation)
+          if (nrm && !obj.material.transparent) {
+            normalMat.getNormalMatrix(obj.matrixWorld);
+            const det = obj.matrixWorld.determinant();
+            if (det < 0) {
+              flippedNormals.push(`${obj.name || 'unnamed'} (negative world scale det=${det.toFixed(2)})`);
+            }
+            for (let i = 0; i < Math.min(nrm.count, 100); i += 5) {
+              vNrm.fromBufferAttribute(nrm, i).applyMatrix3(normalMat);
+              if (Number.isNaN(vNrm.x) || vNrm.lengthSq() < 0.01) {
+                flippedNormals.push(`${obj.name || 'unnamed'} (degenerate normal at v${i})`);
+                break;
+              }
+            }
+            if (isHull && obj.name === 'HULL_OUTER_SKIN' && pos) {
+              let inwardHits = 0;
+              for (let i = 0; i < Math.min(pos.count, 200); i += 4) {
+                vPos.fromBufferAttribute(pos, i).applyMatrix4(obj.matrixWorld);
+                vNrm.fromBufferAttribute(nrm, i).applyMatrix3(normalMat);
+                const cy = hullCenterY(vPos.z);
+                const dot = vPos.x * vNrm.x + (vPos.y - cy) * vNrm.y;
+                if (dot < -0.05) inwardHits++;
+              }
+              if (inwardHits > 3) {
+                flippedNormals.push(`HULL_OUTER_SKIN (${inwardHits} sampled normals pointing inward)`);
+              }
+            }
+          }
+
+          // 2. Check interior objects staying inside the hull
+          if (!isHull && !isPlaceholder && !isExtLight && pos && !obj.name.includes('ext_bezel') && !obj.name.includes('tunnel')) {
+            let outCount = 0;
+            const step = Math.max(1, Math.floor(pos.count / 40));
+            for (let i = 0; i < pos.count; i += step) {
+              vPos.fromBufferAttribute(pos, i).applyMatrix4(obj.matrixWorld);
+              if (vPos.z >= 0 && vPos.z <= SPEC.SHIP_LENGTH) {
+                if (!isPointInsideHull(vPos.x, vPos.y, vPos.z, HULL_STATIONS, -0.08)) {
+                  outCount++;
+                }
+              }
+            }
+            if (outCount > 0) {
+              outsideHull.push(`${obj.name || 'unnamed'} (${outCount} sampled verts outside hull)`);
+            }
+          }
+
+          // 3. Collect interior non-shell boxes to check unintended overlaps (skip intentional frame/window-host contacts)
+          const skipOverlap =
+            isHull ||
+            isPlaceholder ||
+            isExtLight ||
+            !obj.name ||
+            obj.name.includes('RIB') ||
+            obj.name.includes('PIPE') ||
+            obj.name.includes('porthole_') ||
+            obj.name.includes('cockpit_L_side') ||
+            obj.name.includes('cockpit_R_side') ||
+            obj.name.includes('DOOR_FRAME') ||
+            obj.name.includes('DOOR_PANEL') ||
+            obj.name.includes('HAZARD');
+          if (!skipOverlap) {
+            const box = new THREE.Box3().setFromObject(obj);
+            meshBoxes.push({ name: obj.name, box });
+          }
+        });
+
+        for (let i = 0; i < meshBoxes.length; i++) {
+          for (let j = i + 1; j < meshBoxes.length; j++) {
+            const a = meshBoxes[i];
+            const b = meshBoxes[j];
+            if (a.box.intersectsBox(b.box)) {
+              const inter = a.box.clone().intersect(b.box);
+              const size = new THREE.Vector3();
+              inter.getSize(size);
+              const vol = size.x * size.y * size.z;
+              // Report deep accidental intersections (> 0.08 m^3) excluding intentional junctions
+              if (vol > 0.08) {
+                overlapping.push(`${a.name} <-> ${b.name} (vol=${vol.toFixed(3)} m^3)`);
+              }
+            }
+          }
+        }
+
+        console.group('[F9 MESH AUDIT]');
+        console.log(`Flipped / invalid normals: ${flippedNormals.length}`, flippedNormals);
+        console.log(`Interior objects outside hull: ${outsideHull.length}`, outsideHull);
+        console.log(`Deep overlaps (>0.08 m^3): ${overlapping.length}`, overlapping);
+        console.groupEnd();
+
+        showToast(
+          `Audit: ${flippedNormals.length} normal issues · ${outsideHull.length} outside hull · ${overlapping.length} overlaps (see Console)`
+        );
+      }
+
+      // =========================================================================
+      // 12. INPUT, HUD & EXTENSION POINTS FOR LATER STAGES
+      // =========================================================================
+      let toastTimer = 0;
+      function showToast(msg) {
+        const el = document.getElementById('hud-toast');
+        el.textContent = msg;
+        el.classList.add('visible');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => el.classList.remove('visible'), 3200);
+      }
+
+      function updateHudStatus() {
+        const camLabel =
+          camState.orthoIndex > 0
+            ? `ORTHO ${ORTHO_MODES[camState.orthoIndex]}`
+            : camState.mode === 'EXTERIOR'
+            ? 'EXTERIOR ORBIT'
+            : 'FIRST-PERSON';
+        const lightsLabel = lightingState.mainOn ? 'LIGHTS ON' : 'EMERGENCY ONLY';
+        const jitterLabel = ps1Uniforms.uPs1Jitter.value > 0.5 ? 'JITTER ON' : 'JITTER OFF';
+        document.getElementById('hud-mode').textContent =
+          `${camLabel} · ${outsideMode} · ${lightsLabel} · ${jitterLabel}`;
+      }
+
+      function updateLockHint() {
+        const hint = document.getElementById('hud-lock-hint');
+        const show =
+          camState.mode === 'FIRST_PERSON' &&
+          camState.orthoIndex === 0 &&
+          !player.pointerLocked &&
+          !player.draggingLook;
+        hint.style.display = show ? 'block' : 'none';
+      }
+
+      function toggleLights() {
+        lightingState.mainOn = !lightingState.mainOn;
+        for (const ml of lightingState.mainLights) {
+          ml.light.intensity = lightingState.mainOn ? ml.baseIntensity : 0;
+        }
+        for (const sm of lightingState.stripMeshes) {
+          sm.material.color.setHex(lightingState.mainOn ? 0xffe4b5 : 0x22201d);
+        }
+        updateCameraLightsAndEnv();
+      }
+
+      function toggleOutside() {
+        outsideMode = outsideMode === 'SPACE' ? 'PLANET' : 'SPACE';
+        updateCameraLightsAndEnv();
+      }
+
+      function toggleJitter() {
+        ps1Uniforms.uPs1Jitter.value = ps1Uniforms.uPs1Jitter.value > 0.5 ? 0.0 : 1.0;
+        updateHudStatus();
+      }
+
+      function toggleExterior() {
+        camState.orthoIndex = 0;
+        camState.mode = camState.mode === 'FIRST_PERSON' ? 'EXTERIOR' : 'FIRST_PERSON';
+        if (camState.mode === 'EXTERIOR' && document.pointerLockElement) {
+          document.exitPointerLock?.();
+        }
+        updateCameraLightsAndEnv();
+      }
+
+      function cycleOrtho() {
+        camState.orthoIndex = (camState.orthoIndex + 1) % ORTHO_MODES.length;
+        if (camState.orthoIndex > 0 && document.pointerLockElement) {
+          document.exitPointerLock?.();
+        }
+        updateCameraLightsAndEnv();
+      }
+
+      window.addEventListener('keydown', (e) => {
+        player.keys.add(e.code);
+        if (e.repeat) return;
+
+        if (e.code === 'KeyE') {
+          if (currentTargetInteractable) {
+            currentTargetInteractable.onInteract();
+            updateInteractionTarget();
+          }
+        } else if (e.code === 'KeyO') {
+          toggleOutside();
+        } else if (e.code === 'KeyL') {
+          toggleLights();
+        } else if (e.code === 'KeyJ') {
+          toggleJitter();
+        } else if (e.code === 'Tab') {
+          e.preventDefault();
+          toggleExterior();
+        } else if (e.code === 'F9') {
+          e.preventDefault();
+          runMeshAudit();
+        } else if (e.code === 'F10') {
+          e.preventDefault();
+          cycleOrtho();
+        } else if (e.code === 'KeyH') {
+          document.getElementById('hud').classList.toggle('hidden');
+        }
+      });
+
+      window.addEventListener('keyup', (e) => {
+        player.keys.delete(e.code);
+      });
+
+      window.addEventListener('blur', () => {
+        player.keys.clear();
+        player.draggingLook = false;
+      });
+
+      document.addEventListener('pointerlockchange', () => {
+        player.pointerLocked = document.pointerLockElement === renderer.domElement;
+        updateLockHint();
+      });
+
+      renderer.domElement.addEventListener('mousedown', (e) => {
+        if (camState.mode === 'FIRST_PERSON' && camState.orthoIndex === 0) {
+          player.draggingLook = true;
+          player.lastMouseX = e.clientX;
+          player.lastMouseY = e.clientY;
+          updateLockHint();
+          if (!player.pointerLocked) {
+            try {
+              const p = renderer.domElement.requestPointerLock?.();
+              if (p && typeof p.catch === 'function') p.catch(() => {});
+            } catch (_) {}
+          }
+        }
+      });
+
+      window.addEventListener('mouseup', () => {
+        player.draggingLook = false;
+      });
+
+      window.addEventListener('mousemove', (e) => {
+        if (camState.mode !== 'FIRST_PERSON' || camState.orthoIndex > 0) return;
+        let dx = 0;
+        let dy = 0;
+        if (player.pointerLocked) {
+          dx = e.movementX || 0;
+          dy = e.movementY || 0;
+        } else if (player.draggingLook) {
+          dx = e.clientX - player.lastMouseX;
+          dy = e.clientY - player.lastMouseY;
+          player.lastMouseX = e.clientX;
+          player.lastMouseY = e.clientY;
+        } else {
+          return;
+        }
+        const sens = 0.0024;
+        player.yaw -= dx * sens;
+        player.pitch = Math.max(-1.42, Math.min(1.42, player.pitch - dy * sens));
+      });
+
+      window.addEventListener('resize', () => {
+        const w = window.innerWidth;
+        const h = window.innerHeight;
+        renderer.setSize(w, h);
+        const aspect = w / Math.max(1, h);
+        fpCamera.aspect = aspect;
+        fpCamera.updateProjectionMatrix();
+        extCamera.aspect = aspect;
+        extCamera.updateProjectionMatrix();
+        orthoCamera.left = -orthoHalfH * aspect;
+        orthoCamera.right = orthoHalfH * aspect;
+        orthoCamera.updateProjectionMatrix();
+      });
+
+      // === EXTENSION POINTS FOR LATER STAGES ===
+      function initFurniture() {}
+      function initCockpitDetails() {}
+      function initExteriorDetails() {}
+      function initRamp() {}
+      function initAudio() {}
+      function initAPI() {}
+
+      function updateFurniture(_dt) {}
+      function updateCockpitDetails(_dt) {}
+      function updateExteriorDetails(_dt) {}
+      function updateRamp(_dt) {}
+      function updateAudio(_dt) {}
+
+      // =========================================================================
+      // 13. MAIN LOOP & STARTUP
+      // =========================================================================
+      function init() {
+        buildInteriorShells();
+        // Build outer hull skin AFTER interior/windows so window outlines carve exact hull holes
+        const hullWindowDefs = SPEC.WINDOWS.map((wSpec) => {
+          const zone = wSpec.room === 'MAIN_ROOM' ? SPEC.ZONES.MAIN_ROOM : SPEC.ZONES.COCKPIT;
+          const tiltY =
+            wSpec.room === 'COCKPIT'
+              ? Math.atan2((zone.widthEnd - zone.widthStart) * 0.5, zone.zMax - zone.zMin)
+              : 0;
+          const cosT = Math.cos(tiltY);
+          const outline2D = getWindowOutline2D(wSpec.shape, wSpec.width, wSpec.height, wSpec.shape === 'round' ? 16 : 6);
+          return {
+            side: wSpec.side,
+            hullPolyZY: outline2D.map((pt) => ({ z: wSpec.z + pt.u * cosT, y: wSpec.y + pt.v })),
+          };
+        });
+        buildLoftedHull(hullWindowDefs);
+        buildHullPlaceholders();
+        buildOutsideScenes();
+        buildLighting();
+        rebuildSolidMeshCache();
+
+        // Later-stage extension hooks
+        initFurniture();
+        initCockpitDetails();
+        initExteriorDetails();
+        initRamp();
+        initAudio();
+        initAPI();
+
+        // Sync initial camera aspect & lighting state
+        window.dispatchEvent(new Event('resize'));
+        updateCameraLightsAndEnv();
+      }
+
+      const clock = new THREE.Clock();
+      let frameId = 0;
+
+      function afterDraw(cb) {
+        const gl = renderer.getContext();
+        const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.flush();
+        const poll = () => {
+          const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+          if (state === gl.UNSIGNALED) {
+            frameId = window.setTimeout(poll, 5);
+          } else {
+            if (sync) gl.deleteSync(sync);
+            frameId = window.setTimeout(cb, 80);
+          }
+        };
+        frameId = window.setTimeout(poll, 5);
+      }
+
+      function tick() {
+        const dt = Math.min(clock.getDelta(), 0.05);
+        const elapsed = clock.elapsedTime;
+
+        // Flickering strip lamp in Main Room
+        if (lightingState.mainOn && lightingState.flickerLight) {
+          const n = Math.sin(elapsed * 29.0) * Math.sin(elapsed * 7.3 + 1.1) + Math.sin(elapsed * 53.0) * 0.5;
+          const dip = n > 1.05 ? 0.25 : 1.0;
+          lightingState.flickerLight.intensity = 2.0 * dip;
+          lightingState.flickerMesh.material.color.setHex(dip < 0.5 ? 0x6b5b44 : 0xffe4b5);
+        }
+
+        updatePlayer(dt);
+        updateDoor(dt);
+        updateInteractionTarget();
+        if (orbitControls.enabled) orbitControls.update();
+
+        // Later-stage updates
+        updateFurniture(dt);
+        updateCockpitDetails(dt);
+        updateExteriorDetails(dt);
+        updateRamp(dt);
+        updateAudio(dt);
+
+        const activeCamera =
+          camState.orthoIndex > 0 ? orthoCamera : camState.mode === 'EXTERIOR' ? extCamera : fpCamera;
+
+        renderer.setRenderTarget(renderTarget);
+        renderer.render(scene, activeCamera);
+        renderer.setRenderTarget(null);
+        renderer.render(postScene, postCamera);
+
+        if (isSoftwareGl) afterDraw(tick);
+        else frameId = requestAnimationFrame(tick);
+      }
+
+      // Expose read-only inspection API for Stage 1 debug & automated tests
+      window.__SHIP_DEBUG__ = {
+        SPEC,
+        HULL_STATIONS,
+        getPlayerPos: () => ({ x: player.pos.x, y: player.pos.y, z: player.pos.z, yaw: player.yaw, pitch: player.pitch }),
+        getDoorOpen: () => doorState.openAmount,
+        getTargetInteractable: () => currentTargetInteractable?.id || null,
+        getState: () => ({
+          camera: camState.orthoIndex > 0 ? `ORTHO_${ORTHO_MODES[camState.orthoIndex]}` : camState.mode,
+          outside: outsideMode,
+          lights: lightingState.mainOn,
+          jitter: ps1Uniforms.uPs1Jitter.value > 0.5,
+        }),
+        runMeshAudit,
+        makeTexture,
+      };
+
+      init();
+      tick();
+    </script>
+  </body>
+</html>
